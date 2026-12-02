@@ -157,7 +157,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     for (const mode of ['desktop', 'mobile', 'short', 'stop']) {
       const mobile = mode === 'mobile' || mode === 'stop'
       const page = await browser.newPage(mobile
-        ? { ...devices['iPhone 13'] }
+        ? { ...devices['iPhone 13'], reducedMotion: 'reduce' }
         : { viewport: { width: 1280, height: 820 } })
       page.on('console', line => { if (line.type() === 'error') console.log(mode, line.text()) })
       page.on('pageerror', err => console.log(mode, 'page error:', err.message))
@@ -167,7 +167,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         const observe = () => {
           const element = document.querySelector('[data-dsh-general-request-bytes]')
           const value = element?.textContent ?? null
-          if (window.rateTrace.at(-1)?.value !== value) window.rateTrace.push({ time: Date.now(), value })
+          if (window.rateTrace.at(-1)?.value !== value) window.rateTrace.push({
+            time: Date.now(), value, target: element?.title ?? null, state: element?.getAttribute('data-dsh-general-request-bytes')
+          })
         }
         new MutationObserver(observe).observe(document, { subtree: true, childList: true, characterData: true })
       })
@@ -216,7 +218,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       const label = page.locator('[data-dsh-general-request-bytes]').first()
       await header.waitFor()
       await label.waitFor()
-      assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), 'dsh-general-bytes-breathe')
+      assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), mode === 'mobile' ? 'none' : 'dsh-general-bytes-breathe')
       assert.match(await label.innerText(), /^↓ (?:\d+ B|\d+(?:\.\d+) KB)$/)
       if (mode === 'desktop') await page.waitForFunction(() => /KB$/.test(document.querySelector('[data-dsh-general-request-bytes]')?.textContent ?? ''))
       if (mode === 'mobile') assert.equal(await readFile(join(workspace, 'mobile-rate.txt'), 'utf8'), old,
@@ -228,7 +230,11 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       const trace = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
       assert.ok(trace[0].time - firstFragments.get(mode + '-rate.txt') >= 980, 'Initial one second is hidden')
       assert.equal(trace[0].value, '↓ 0 B')
-      assert.ok(trace.length > 5, 'The displayed total traverses intermediate values')
+      assert.ok(trace.length > 14, 'Numeric animation traverses intermediate frames even with reduced motion')
+      const firstPositive = trace.find(entry => entry.value !== '↓ 0 B')
+      const firstTarget = Number(trace[0].target?.split(' ')[0])
+      const firstDisplay = Number(firstPositive.value.split(' ')[1]) * (firstPositive.value.endsWith(' KB') ? 1000 : 1)
+      assert.ok(firstDisplay > 0 && firstDisplay < firstTarget / 4, 'The first increase approaches the target without jumping')
       const displayedBytes = value => Number(value.match(/([\d.]+) /)[1]) * (value.endsWith(' KB') ? 1000 : 1)
       const values = trace.map(entry => displayedBytes(entry.value))
       assert.ok(values.every((rate, i) => i === 0 || rate >= values[i - 1]),
