@@ -2,80 +2,55 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {mountToolInterrupt} from '../lib/tool-interrupt.js'
 
-test('Interrupt targets exactly one call in one agent, retaining all caller signals',async()=>{
-  let dispatch, route
+test('One interrupt stops an agent batch, skips late calls and preserves its next step',async()=>{
+  const hooks = {}
+  let route
   const dispose=mountToolInterrupt({
     inject(){},
-    on(_e,fn){dispatch=fn;return()=>{}},
+    on(event,fn){hooks[event]=fn;return()=>{}},
     connection:{fetch:{register(r){route=r;return()=>{}}}}
   })
-  const root = new AbortController()
-  const child = new AbortController()
-  const entries = [
-    {agent:{session:{id:'root'}},callId:'same-id',name:'bash',signal:root.signal},
-    {agent:{session:{id:'child'}},callId:'same-id',name:'bash',signal:child.signal},
-    {agent:{session:{id:'child'}},callId:'sibling',name:'read',signal:child.signal},
-  ]
-  let naturallyFinish
-  const release=new Promise(resolve=>{naturallyFinish=resolve})
-  const dryRun=entry=>dispatch(entry,()=>new Promise(resolve=>{
-    entry.signal.addEventListener('abort',()=>resolve({isError:true,error:{message:'aborted'},content:[]}),{once:true})
-    void release.then(()=>resolve({isError:false,value:'intact',content:[]}))
+  const caller = new AbortController()
+  const child = {session:{id:'child'}}
+  const parent = {session:{id:'parent'}}
+  const step = {}
+  const make = (agent,callId,toolStep=step,rootCallId=callId) =>
+    ({agent,callId,toolStep,rootCallId,name:rootCallId===callId?'run_code':'bash',signal:caller.signal})
+  let release
+  const naturally = new Promise(resolve=>{release=resolve})
+  const run = exec=>hooks['tools/execute'](exec,()=>new Promise(resolve=>{
+    exec.signal.addEventListener('abort',()=>resolve({isError:true}),{once:true})
+    void naturally.then(()=>resolve({isError:false,value:'intact'}))
   }))
-  try{
-    const pending=entries.map(dryRun)
-    const result=await route.fetch(new Request('http://localhost'+route.path,{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({session:'child',call:'same-id'}),
-    }))
-    assert.equal(result.status,202)
-    const stopped=await pending[1]
-    assert.deepEqual(stopped.content,[{type:'text',text:'Tool call interrupted by the user.'}])
-    assert.equal(stopped.isError,true)
-    assert.equal(root.signal.aborted,false)
-    assert.equal(child.signal.aborted,false)
-    assert.equal(entries[1].signal,child.signal)
-    assert.ok(entries.every(entry=>!entry.signal.aborted))
-    naturallyFinish()
-    assert.equal((await pending[0]).value,'intact')
-    assert.equal((await pending[2]).value,'intact')
-  }finally{naturallyFinish();await dispose()}
-})
-
-test('PTC group stays grouped after an earlier sub-call settles', async () => {
-  let dispatch, route
-  const dispose = mountToolInterrupt({
-    inject() {},
-    on(_e, fn) { dispatch = fn; return () => {} },
-    connection:{fetch:{register(r){route=r;return()=>{}}}},
-  })
-  const lifetime = new AbortController()
-  const entry = (callId, name, session = 'agent') => ({
-    agent:{session:{id:session}}, callId, rootCallId:'program', name, signal:lifetime.signal,
-  })
-  const group = entry('program','run_code')
-  let settleGroup, settleLeaf
-  const groupRun = dispatch(group, () => new Promise(r => { settleGroup = r }))
-  const get = async () => (await route.fetch(new Request(
-    'http://localhost'+route.path+'?session=agent'))).json()
+  const get = async session => (await route.fetch(new Request('http://localhost'+route.path+'?session='+session))).json()
+  const stop = (session,batch) => route.fetch(new Request('http://localhost'+route.path,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session,batch}),
+  }))
   try {
-    await dispatch(entry('unrelated','bash','other-agent'), async () => ({}))
-    assert.deepEqual((await get())[0].children, [])
-    await dispatch(entry('first','bash'), async () => ({}))
-    assert.deepEqual((await get())[0].children, ['first'])
-    const leafRun = dispatch(entry('second','bash'), () => new Promise(r => { settleLeaf = r }))
-    assert.deepEqual(await get(), [
-      {call:'program',pending:false,children:['first','second']},
-      {call:'second',pending:false},
-    ])
-    settleLeaf({})
-    await leafRun
-    assert.deepEqual((await get())[0].children, ['first','second'])
-  } finally {
-    settleGroup({})
-    await groupRun
-    await dispose()
-  }
+    const parentRun = run(make(parent,'same-id'))
+    const childRun = run(make(child,'same-id'))
+    const childPeer = run(make(child,'peer'))
+    const leafRun = run(make(child,'nested',step,'same-id'))
+    const rows = await get('child')
+    assert.deepEqual(rows.map(row=>row.call),['same-id','peer'])
+    assert.equal(rows[0].batch,rows[1].batch)
+    assert.notEqual(rows[0].batch,(await get('parent'))[0].batch)
+    assert.equal((await stop('parent',rows[0].batch)).status,409)
+    assert.equal((await stop('child',rows[0].batch)).status,202)
+    for(const result of await Promise.all([childRun,childPeer,leafRun])) {
+      assert.deepEqual(result.content,[{type:'text',text:'Tool call interrupted by the user.'}])
+    }
+    const late = make(child,'late')
+    assert.deepEqual(await hooks['tools/pre-execute'](late,()=>assert.fail('late policy ran')),{kind:'cancel'})
+    assert.deepEqual((await hooks['tools/post-execute'](late,{},()=>assert.fail('late result not mapped'))).feedback,
+      [{type:'text',text:'Tool call interrupted by the user.'}])
+    assert.equal((await hooks['tools/execute'](late,()=>assert.fail('late tool ran'))).isError,true)
+    assert.equal(caller.signal.aborted,false)
+    const newStep = make(child,'new-step',{})
+    assert.equal((await hooks['tools/execute'](newStep,async()=>({value:42}))).value,42)
+    release()
+    assert.equal((await parentRun).value,'intact')
+  } finally {release();await dispose()}
 })
 
 test('SSH command group stops while an unrelated process remains live', {skip:process.platform!=='linux'}, async()=>{

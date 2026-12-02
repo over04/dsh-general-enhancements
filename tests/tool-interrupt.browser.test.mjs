@@ -49,6 +49,8 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
   const useSsh = !!process.env.DSH_SSH_PACKAGE
   const ptc = process.env.DSH_TEST_PTC
   const steer = process.env.DSH_TEST_STEER === '1'
+  const batch = process.env.DSH_TEST_BATCH === '1'
+  let followupResult, skippedResult
   const received = []
   const tool = ptc ? 'run_code' : useSsh ? 'ssh_exec' : 'bash'
   const wholeStop = useSsh && process.env.DSH_TEST_WHOLE_STOP === '1'
@@ -64,6 +66,9 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
     const call=body.tools?.some(t=>t.name===tool) && !results.length && (!steer || received.length === 0)
     if (steer) received.push(JSON.stringify(body.messages))
     if(results.length) modelResult=results.find(r=>r.tool_use_id===id)
+    const followup = batch && results.length > 0 && !results.some(r=>r.tool_use_id==='toolu_next_batch')
+    skippedResult=results.find(r=>r.tool_use_id==='toolu_waiting_batch')
+    followupResult=results.find(r=>r.tool_use_id==='toolu_next_batch')
     const emit=(type, fields)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n')
     res.writeHead(200,{'content-type':'text/event-stream'})
     emit('message_start',{message:{id:'msg_fixture',type:'message',role:'assistant',model:body.model,content:[],
@@ -71,20 +76,34 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
     if(call){
       emit('content_block_start',{index:0,content_block:{type:'tool_use',id,name:tool,input:{}}})
       emit('content_block_delta',{index:0,delta:{type:'input_json_delta',
-        partial_json:JSON.stringify(useSsh ? {
-          alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
-        } : ptc ? {
+        partial_json:JSON.stringify(ptc ? {
           code: (ptc === 'group' ? "await tools.bash({command:'printf first', description:'First fixture'}); " : '') +
-            "try { await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'}); } " +
-            "catch (error) { inspect(error.message); } inspect('Program continued after tool interruption.');",
+            "try { " + (useSsh
+              ? 'await tools.ssh_exec(' + JSON.stringify({
+                alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
+              }) + '); '
+              : "await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'}); ") +
+            "} catch (error) { inspect(error.message); } inspect('Program continued after tool interruption.');",
           description:'PTC interrupt fixture',
+        } : useSsh ? {
+          alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
         } : {command:steer ? 'sleep 70' : 'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
+      if (batch) {
+        emit('content_block_stop',{index:0})
+        emit('content_block_start',{index:1,content_block:{type:'tool_use',id:'toolu_waiting_batch',name:'bash',input:{}}})
+        emit('content_block_delta',{index:1,delta:{type:'input_json_delta',
+          partial_json:JSON.stringify({command:'printf should-not-run > waiting.txt',description:'Waiting same batch'})}})
+      }
+    } else if (followup) {
+      emit('content_block_start',{index:0,content_block:{type:'tool_use',id:'toolu_next_batch',name:'bash',input:{}}})
+      emit('content_block_delta',{index:0,delta:{type:'input_json_delta',
+        partial_json:JSON.stringify({command:'printf NEXT_BATCH_RAN',description:'Next batch in same turn'})}})
     } else {
       emit('content_block_start',{index:0,content_block:{type:'text',text:''}})
       emit('content_block_delta',{index:0,delta:{type:'text_delta',text:'Model continued in the same turn.'}})
     }
-    emit('content_block_stop',{index:0})
-    emit('message_delta',{delta:{stop_reason:call?'tool_use':'end_turn'},usage:{output_tokens:10}})
+    emit('content_block_stop',{index:call&&batch?1:0})
+    emit('message_delta',{delta:{stop_reason:call||followup?'tool_use':'end_turn'},usage:{output_tokens:10}})
     emit('message_stop',{})
     res.end()
   })
@@ -215,37 +234,38 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
         await root.locator("[data-program-call], [data-tool=run_code]").first().waitFor()
         const compact = (await root.locator('[data-program-call]').count()) > 0
         const parent = root.locator('[data-program-call] [data-disclosure-header], [data-tool="run_code"] [data-disclosure-header]').first()
-        const child = root.locator('[data-subcalls]').locator(buttonSelector)
-        const targeted = ptc === 'group'
-          ? root.getByRole('button',{name:'Interrupt group',exact:true})
-          : compact ? parent.getByRole('button',{name:'Interrupt',exact:true}) : child
+        const targeted = parent.getByRole('button',{name:'Interrupt',exact:true})
         await (compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')).first().waitFor()
         await targeted.waitFor()
-        assert.equal(await root.locator(buttonSelector).count(), ptc === 'group' && !compact ? 2 : 1)
+        assert.equal(await root.locator(buttonSelector).count(),1)
         if (compact) {
           await parent.locator('[aria-expanded="false"]').first().click()
-          await child.waitFor()
-          assert.equal(await root.locator(buttonSelector).count(), ptc === 'group' ? 2 : 1)
+          await root.locator('[data-subcalls]').first().waitFor()
         }
-        await child.waitFor()
+        assert.equal(await root.locator('[data-subcalls]').locator(buttonSelector).count(),0)
+        assert.equal(await root.locator(buttonSelector).count(),1)
         const rowEdge = await root.evaluate(el => el.getBoundingClientRect().right)
-        for (const button of await root.locator(buttonSelector).all()) {
-          const box = await button.boundingBox()
-          assert.ok(Math.abs(box.x + box.width - rowEdge) < 2, 'right edges align')
-          assert.equal(await button.evaluate(el => getComputedStyle(el).borderRightWidth), '0px')
+        const box = await targeted.boundingBox()
+        assert.ok(Math.abs(box.x + box.width - rowEdge) < 2,'right edges align')
+        let remotePid
+        if (useSsh) {
+          for (let i=0;i<40&&!remotePid;i++) {
+            remotePid=await readFile(join(workspace,'worker.pid'),'utf8').catch(()=>undefined)
+            if(!remotePid) await new Promise(resolve=>setTimeout(resolve,100))
+          }
+          assert.match(remotePid,/^\d+$/,'the SSH command actually started')
         }
-        if (compact && ptc === 'single') {
-          await parent.locator('[aria-expanded="true"]').first().click()
-          await targeted.waitFor()
-          await targeted.click()
-        } else {
-          await (ptc === 'group' ? root.getByRole('button',{name:'Interrupt group',exact:true}) : child).click()
-        }
+        await targeted.click()
         await page.getByText('Model continued in the same turn.',{exact:true}).last().waitFor({state:'attached',timeout:7000})
         const result = JSON.stringify(modelResult?.content)
         assert.ok(result.includes('Tool call interrupted by the user.'))
-        if (ptc === 'single') assert.ok(result.includes('Program continued after tool interruption.'))
-        else assert.equal(modelResult?.is_error,true)
+        assert.equal(modelResult?.is_error,true)
+        assert.ok(!result.includes('Program continued after tool interruption.'))
+        if (remotePid) {
+          const stat=await readFile('/proc/'+remotePid+'/stat','utf8').catch(()=>null)
+          assert.ok(!stat || /\) [ZX] /.test(stat),'the SSH command actually exited')
+          await assert.rejects(readFile(join(workspace,'late.txt')),{code:'ENOENT'})
+        }
         return
       }
       await interrupt.waitFor()
@@ -263,11 +283,18 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
         await nativeStop.waitFor({state:'hidden',timeout:7000})
         assert.equal(modelResult,undefined,'Whole-turn stop does not spend another model request')
       }else{
-        await interrupt.tap()
+        if (process.env.DSH_TEST_DESKTOP) await interrupt.click()
+        else await interrupt.tap()
         await page.getByText('Model continued in the same turn.',{exact:true}).last().waitFor({state:'attached',timeout:7000})
         assert.equal(modelResult?.is_error,true)
         assert.ok(JSON.stringify(modelResult?.content).includes('Tool call interrupted by the user.'))
         assert.ok(!JSON.stringify(modelResult?.content).includes('wrong'))
+      }
+      if (batch) {
+        assert.equal(skippedResult?.is_error,true)
+        assert.deepEqual(skippedResult?.content,[{type:'text',text:'Tool call interrupted by the user.'}])
+        assert.ok(JSON.stringify(followupResult?.content).includes('NEXT_BATCH_RAN'))
+        await assert.rejects(readFile(join(workspace,'waiting.txt')),{code:'ENOENT'})
       }
       if(useSsh) {
         const stat=await readFile('/proc/'+pid+'/stat','utf8').catch(()=>null)
