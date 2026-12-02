@@ -45,9 +45,11 @@ test('installed receive-total indicator during model tool arguments in real DSH'
   }
 
   // A loopback Messages-compatible fixture streams arguments for an ordinary write tool.
-  const firstFragments = new Map()
   const expectedWire = new Map()
   let mobileGap
+  let releasePlain
+  let plainSent = false
+  let plainTextSent = false
   const old = '替换前 '.repeat(256 * 8)
   const mock = createServer(async (request, response) => {
     let raw = ''
@@ -57,13 +59,18 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       response.writeHead(404).end()
       return
     }
-    const mode = ['mobile', 'short', 'stop'].find(mode => body.messages.some(message =>
+    if (!body.tools?.length && Array.isArray(body.messages)) {
+      const title = body.messages.some(message => JSON.stringify(message.content).includes('short title')) ||
+        (JSON.stringify(body.system) ?? '').includes('title')
+      if (title) { response.writeHead(429).end('{}'); return }
+    }
+    const mode = ['mobile', 'short', 'stop', 'plain'].find(mode => body.messages.some(message =>
       JSON.stringify(message.content).includes('write test in ' + mode))) ?? 'desktop'
     const toolName = mode === 'mobile' ? 'edit' : 'write'
     const tool = body.tools?.find(entry => entry.name === toolName)
     const settled = body.messages?.some(message => Array.isArray(message.content) &&
       message.content.some(block => block.type === 'tool_result'))
-    const call = tool && !settled
+    const call = mode !== 'plain' && mode !== 'short' && tool && !settled
     const id = 'toolu_receive_rate_' + mode
     const compressed = mode === 'mobile' && call
     const gzip = compressed ? createGzip() : null
@@ -81,7 +88,19 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       else { count(Buffer.byteLength(frame)); response.write(frame) }
     }
     const emit = (type, value) => send('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...value }) + '\n\n')
-    if (call) firstFragments.set(mode + '-rate.txt', Date.now())
+    if (mode === 'plain' && !plainSent) {
+      plainSent = true
+      send(': bytes before any model delta\n\n')
+      await new Promise(resolve => {
+        const timeout = setTimeout(resolve, 6000)
+        releasePlain = () => { clearTimeout(timeout); resolve() }
+      })
+      plainTextSent = true
+    }
+    if (mode === 'short') {
+      send(': short reply started\n\n')
+      await new Promise(resolve => setTimeout(resolve, 420))
+    }
     emit('message_start', { message: { id: 'msg_fixture', type: 'message', role: 'assistant',
       model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })
     if (call) {
@@ -154,7 +173,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
-    for (const mode of ['desktop', 'mobile', 'short', 'stop']) {
+    for (const mode of ['short', 'plain', 'stop', 'desktop', 'mobile']) {
       const mobile = mode === 'mobile' || mode === 'stop'
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], reducedMotion: 'reduce' }
@@ -165,7 +184,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       await page.addInitScript(() => {
         window.rateTrace = []
         const observe = () => {
-          const element = document.querySelector('[data-dsh-general-request-bytes]')
+          window.firstWireId ??= document.querySelector('[data-dsh-general-request-id]')?.getAttribute('data-dsh-general-request-id')
+          const element = window.firstWireId === undefined ? null : document.querySelector('[data-dsh-general-request-id="' + window.firstWireId + '"]')
           const value = element?.textContent ?? null
           if (window.rateTrace.at(-1)?.value !== value) window.rateTrace.push({
             time: Date.now(), value, target: element?.title ?? null, state: element?.getAttribute('data-dsh-general-request-bytes')
@@ -182,11 +202,25 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       }
       await editor.fill('Run a streamed write test in ' + mode + '.')
       await editor.press('Enter')
+      if (mode === 'plain') {
+        const early = page.locator('[data-dsh-general-request-early] [data-dsh-general-request-bytes]')
+        await early.waitFor()
+        assert.equal(plainSent, true)
+        assert.equal(await early.evaluate(node => getComputedStyle(node).animationName), 'dsh-general-bytes-breathe')
+        assert.equal(plainTextSent, false, 'The readout is visible before any content or tool-call frame')
+        assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
+        releasePlain?.()
+        await page.locator('[data-conversation-content]').getByText('Fixture complete for plain.', {exact:true}).last().waitFor({state:'attached'})
+        assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
+        await page.close()
+        continue
+      }
       if (mode === 'short') {
         await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({ state: 'attached' })
-        assert.equal((await readFile(join(workspace, 'short-rate.txt'), 'utf8')).length, '中文输入 '.length * 256)
-        assert.ok((await page.evaluate(() => window.rateTrace)).every(entry => entry.value === null),
-          'A call whose parameters finish within one second never shows the badge')
+        const shortTotal = page.locator('[data-chat-flow-kind="assistant-step"] [data-dsh-general-request-bytes="settled"]')
+        await shortTotal.waitFor({state:'attached'})
+        assert.equal(await shortTotal.count(), 1, 'A short text-only response still has its own readout')
+        assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
         await page.close()
         continue
       }
@@ -208,27 +242,22 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         await stop.tap()
         await page.setViewportSize({ width: 390, height: 664 })
         await stop.waitFor({ state: 'hidden' })
+        await page.locator('[data-dsh-general-request-early]').waitFor({state: 'detached'})
+        assert.equal(await page.locator('[data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
+          'Stopping leaves no orphaned counter in the shared turn footer')
         await assertSeatAtFloor()
         assert.equal(await editor.isVisible(), true)
         await page.close()
         continue
       }
-      const tool = page.locator('[data-chat-call-id="toolu_receive_rate_' + mode + '"]').first()
-      const header = tool.locator('[data-disclosure-header]').first()
       const label = page.locator('[data-dsh-general-request-bytes]').first()
-      await header.waitFor()
       await label.waitFor()
-      assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), mode === 'mobile' ? 'none' : 'dsh-general-bytes-breathe')
+      if (mode === 'mobile') assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), 'none')
       assert.match(await label.innerText(), /^↓ (?:\d+ B|\d+(?:\.\d+) KB)$/)
-      if (mode === 'desktop') await page.waitForFunction(() => /KB$/.test(document.querySelector('[data-dsh-general-request-bytes]')?.textContent ?? ''))
-      if (mode === 'mobile') assert.equal(await readFile(join(workspace, 'mobile-rate.txt'), 'utf8'), old,
-        'The edit tally moves before execution changes the file')
-      else await assert.rejects(readFile(join(workspace, mode + '-rate.txt')), { code: 'ENOENT' },
-        'The total is shown before the tool writes anything')
-      await page.locator('[data-dsh-general-request-bytes="settled"]').waitFor({ state: 'attached' })
-      await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({state: 'attached'})
+      await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({state:'attached'})
+      const openProcess = page.locator('[data-turn-process][aria-expanded="false"]').last()
+      if (await openProcess.count()) await openProcess.click()
       const trace = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
-      assert.ok(trace[0].time - firstFragments.get(mode + '-rate.txt') >= 980, 'Initial one second is hidden')
       assert.equal(trace[0].value, '↓ 0 B')
       assert.ok(trace.length > 14, 'Numeric animation traverses intermediate frames even with reduced motion')
       const firstPositive = trace.find(entry => entry.value !== '↓ 0 B')
@@ -250,16 +279,13 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       assert.ok(mode === 'mobile' ? expected < Buffer.byteLength(content) : expected > Buffer.byteLength(content),
         'The full HTTP response is counted before decompression')
       assert.ok(values.every(total => total <= expected), 'The animation never exceeds actual bytes')
-      if (mode === 'desktop') assert.ok(trace.some(({value}) => value.endsWith(' B')) && trace.some(({value}) => value.endsWith(' KB')),
-        'The display moves from bytes to kilobytes without a per-second unit')
-      const openProcess = page.locator('[data-turn-process][aria-expanded="false"]').last()
-      if (await openProcess.count()) await openProcess.click()
-      const saved = page.locator('[data-dsh-general-request-bytes="settled"]')
+      const firstId = await page.evaluate(() => window.firstWireId)
+      const saved = page.locator('[data-dsh-general-request-bytes="settled"][data-dsh-general-request-id="' + firstId + '"]')
       await saved.waitFor({ state: 'attached' })
       assert.equal(await saved.count(), 1, 'The total stays with its original tool after completion')
       assert.equal(await saved.evaluate(node => getComputedStyle(node).animationName), 'none')
       const expectedText = '↓ ' + (expected < 1000 ? expected +' B' : (Math.floor(expected / 100) / 10).toFixed(1) + ' KB')
-      await page.waitForFunction(text => document.querySelector('[data-dsh-general-request-bytes="settled"]')?.textContent === text, expectedText).catch(async error => {
+      await page.waitForFunction(({text,id}) => document.querySelector('[data-dsh-general-request-id="' + id + '"]')?.textContent === text, {text: expectedText, id: firstId}).catch(async error => {
         console.log(mode, expectedText, await saved.allTextContents())
         throw error
       })
@@ -274,8 +300,21 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         assert.equal(await answer.textContent(), '≈7')
       }
       const tail = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
+      if (mode === 'desktop') assert.ok(tail.some(({value}) => value.endsWith(' B')) && tail.some(({value}) => value.endsWith(' KB')),
+        'The display moves from bytes to kilobytes without a per-second unit')
       const totals = tail.map(entry => displayedBytes(entry.value))
       assert.ok(totals.every((total, i) => i === 0 || total >= totals[i - 1]), 'Settlement stays monotonic')
+      if (mode === 'desktop') {
+        const activeChat = page.locator('[data-conversation-content][data-conversation-session]:visible').first()
+        const session = await activeChat.getAttribute('data-conversation-session')
+        await page.getByRole('button', { name: 'New session', exact: true }).last().click()
+        await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') !== id, session)
+        assert.equal(await page.locator('[data-dsh-general-request-bytes]:visible').count(), 0, 'Old counters do not follow into another session')
+        await page.locator('[data-row-key="session:' + session + '"]').click()
+        await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') === id, session)
+        assert.equal(await page.locator('[data-dsh-general-request-early], [data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
+          'Returning to a session does not stack previous readings at its footer')
+      }
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({ state: 'attached' })
       if (await openProcess.count()) await openProcess.click()
