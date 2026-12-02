@@ -37,13 +37,13 @@ test('Counts complete compressed and plain inference responses for separate sess
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), raw, 'The meter does not alter the model response')
     }))
     const reading = session => route.fetch(new Request('http://localhost'+route.path+'?session='+session+'&turn=1&step=2')).then(r => r.json())
-    const [native] = await reading('native')
-    const [responses] = await reading('responses')
+    const [native] = (await reading('native')).samples
+    const [responses] = (await reading('responses')).samples
     assert.equal(native.bytes, raw.byteLength)
     assert.equal(responses.bytes, packed.byteLength)
     assert.equal(native.ended, true)
     assert.equal(responses.ended, true)
-    assert.deepEqual(await reading('other'), [])
+    assert.deepEqual(await reading('other'), {samples:[]})
   } finally {
     dispose()
     server.closeAllConnections()

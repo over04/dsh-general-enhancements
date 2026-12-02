@@ -35,5 +35,9 @@
   },
   "devDependencies": {
     "playwright-core": "1.65.2"
+  },
+  "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
+    "js-tiktoken": "1.0.21"
   }
 }

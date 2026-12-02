@@ -10,6 +10,7 @@ import { devices, webkit } from 'playwright-core'
 import { createGzip, constants as zlib } from 'node:zlib'
 
 const binary = process.env.DSH_BIN ?? 'dsh'
+const tokenOnly = process.env.DSH_TOKEN_ONLY === '1'
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
 test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 150_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
@@ -70,8 +71,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     const tool = body.tools?.find(entry => entry.name === toolName)
     const settled = body.messages?.some(message => Array.isArray(message.content) &&
       message.content.some(block => block.type === 'tool_result'))
-    const call = mode !== 'plain' && mode !== 'short' && tool && !settled
+    const call = !tokenOnly && mode !== 'plain' && mode !== 'short' && tool && !settled
     const id = 'toolu_receive_rate_' + mode
+    if (tokenOnly) console.log('Fixture model:',body.model)
     const compressed = mode === 'mobile' && call
     const gzip = compressed ? createGzip() : null
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
@@ -128,10 +130,14 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     } else {
       if (mode === 'mobile') {
         emit('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } })
-        emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: '思考'.repeat(530) } })
+        for (const thinking of ['思','考思'.repeat(529),'考']) {
+          emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking } })
+        }
         emit('content_block_stop', { index: 0 })
         emit('content_block_start', { index: 1, content_block: { type: 'text', text: '' } })
-        emit('content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'Fixture complete for mobile.' } })
+        for (const text of ['Fix','ture',' complete for mobile.']) {
+          emit('content_block_delta', { index: 1, delta: { type: 'text_delta', text } })
+        }
         emit('content_block_stop', { index: 1 })
         emit('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1100 } })
         emit('message_stop', {})
@@ -173,7 +179,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
-    for (const mode of ['short', 'plain', 'stop', 'desktop', 'mobile']) {
+    for (const mode of (tokenOnly ? ['mobile'] : ['short', 'plain', 'stop', 'desktop', 'mobile'])) {
       const mobile = mode === 'mobile' || mode === 'stop'
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], reducedMotion: 'reduce' }
@@ -201,7 +207,25 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         await (mobile ? onboarding.tap() : onboarding.click())
       }
       await editor.fill('Run a streamed write test in ' + mode + '.')
+      const samples=[]
+      if(tokenOnly) page.on('response', reply=>{
+        if(reply.url().includes('/model-wire')) void reply.json().then(r=>{
+          if(r.tokens?.profile) samples.push(r.tokens)
+        }).catch(()=>{})
+      })
       await editor.press('Enter')
+      if(tokenOnly){
+        const thinking=page.locator('[data-dsh-general-output-tokens="reasoning"]')
+        const answer=page.locator('[data-dsh-general-output-tokens="text"]')
+        await thinking.waitFor({state:'attached'})
+        await answer.waitFor({state:'attached'})
+        console.log('Token readouts:',await thinking.textContent(),await answer.textContent(),await answer.getAttribute('title'),samples.slice(-3))
+        assert.equal(await thinking.textContent(),'≈530')
+        assert.equal(await answer.textContent(),'≈5')
+        assert.equal(await answer.getAttribute('title'),'Estimated tokens (model tokenizer)')
+        await page.close()
+        continue
+      }
       if (mode === 'plain') {
         const early = page.locator('[data-dsh-general-request-early] [data-dsh-general-request-bytes]')
         await early.waitFor()
@@ -298,8 +322,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         const answer = page.locator('[data-dsh-general-output-tokens="text"]')
         await thinking.waitFor({state: 'attached'})
         await answer.waitFor({state: 'attached'})
-        assert.equal(await thinking.textContent(), '≈1.0K')
-        assert.equal(await answer.textContent(), '≈7')
+        assert.equal(await thinking.textContent(), '≈530')
+        assert.equal(await answer.textContent(), '≈5')
+        assert.equal(await answer.getAttribute('title'), 'Estimated tokens (model tokenizer)')
         const thinkingHeader = thinking.locator('..')
         const responseHeader = answer.locator('..')
         const request = (await thinkingHeader.isVisible() ? thinkingHeader : responseHeader)
