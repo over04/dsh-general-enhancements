@@ -15,6 +15,8 @@ const home = join(fixture, 'dsh')
 const documents = join(fixture, 'Documents')
 const workspace = join(documents, 'deepseek-harness', 'default-workspace')
 const patch = join(fixture, 'web.patch.yml')
+const sessions = join(fixture, 'sessions')
+const sourceSession = 'popup-reference-fixture'
 const env = { ...process.env, HOME: fixture, DSH_HOME: home, PNPM_HOME: join(fixture, 'pnpm'),
   XDG_CACHE_HOME: join(fixture, 'cache'), DEEPSEEK_API_KEY: 'sk-local-browser-fixture' }
 
@@ -47,9 +49,27 @@ try {
   for (const dir of [home, workspace, env.PNPM_HOME, env.XDG_CACHE_HOME]) await mkdir(dir, { recursive: true })
   await writeFile(join(workspace, 'example.txt'), 'Mobile DSH test file\n')
   await mkdir(join(workspace, 'folder'))
+  // A detached persisted session gives the native @ search a real conversation
+  // without sending any message to a model. DSH RC.5's v4 plain JSONL layout.
+  const sessionDir = join(sessions, '--' + workspace.replace(/^\//, '').replaceAll('/', '-') + '--', sourceSession)
+  await mkdir(sessionDir, { recursive: true })
+  const createdAt = Date.now() - 60000
+  const event = (seq, type, data, extra = {}) => ({ type, seq, time: createdAt + seq, data, ...extra })
+  const seed = [
+    { type: 'session', version: 4, id: sourceSession, createdAt, cwd: workspace, isSeeded: false, delegationDepth: 0 },
+    event(0, 'turn/start', { turn: 1 }),
+    event(1, 'user/message', { id: '00000000-0000-4000-9000-000000000001', role: 'user',
+      content: [{ type: 'text', text: 'Reference fixture only.' }], source: { kind: 'user' } }, { surfaceOp: 'append' }),
+    event(2, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+  await writeFile(join(sessionDir, 'session.v4.jsonl'), seed.map(row => JSON.stringify(row)).join('\n') + '\n')
   await writeFile(patch, `- id: workspace-controller
   config:
     documentsDirectory: ${JSON.stringify(documents)}
+- id: session-persistence-jsonl
+  config:
+    root: ${JSON.stringify(sessions)}
+    compression: none
 - id: session-telemetry-otel
   disabled: true
 - id: session-log-deepseek
@@ -159,6 +179,56 @@ try {
     assert.equal(await card.evaluate(node => node.matches(':popover-open')), false)
     assert.equal(await editable.getAttribute('enterkeyhint'), null)
     assert.ok(await textHeight() < nativeSize + 110, 'Collapse restores native sizing')
+    await editable.fill('')
+    await (mode === 'mobile' ? toggle.tap() : toggle.click())
+    const menu = card.locator('[data-trigger-menu]:visible')
+    await page.keyboard.insertText('/')
+    await menu.getByRole('option').first().waitFor()
+    const commandBox = await menu.boundingBox(), popupBox = await card.boundingBox()
+    assert.ok(commandBox.y >= popupBox.y && commandBox.y + commandBox.height < popupBox.y + popupBox.height,
+      'Native slash suggestions are inside the popup')
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+    assert.equal(await card.getAttribute('role'), 'dialog', 'Escape closes suggestions before closing the editor')
+    await editable.fill('')
+    await page.keyboard.insertText('@example')
+    const file = menu.getByRole('option', { name: /example\.txt/ })
+    await file.waitFor()
+    if (mode === 'mobile') {
+      await file.tap()
+    } else {
+      if (await file.getAttribute('aria-selected') !== 'true') await page.keyboard.press('ArrowDown')
+      assert.equal(await file.getAttribute('aria-selected'), 'true')
+      await page.keyboard.press('Enter')
+    }
+    const chip = editable.locator('[data-composer-chip]').filter({ hasText: 'example.txt' })
+    await chip.waitFor()
+    await page.keyboard.insertText('@' + sourceSession)
+    const target = menu.getByRole('option', { name: new RegExp(sourceSession) })
+    await target.waitFor()
+    if (mode === 'mobile') {
+      if (await target.getAttribute('aria-selected') !== 'true') await page.keyboard.press('ArrowDown')
+      assert.equal(await target.getAttribute('aria-selected'), 'true')
+      await editable.evaluate(node => node.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, inputType: 'insertParagraph'
+      })))
+    } else await target.click()
+    const sessionChip = editable.locator('[data-composer-chip]').filter({ hasText: sourceSession })
+    await sessionChip.waitFor()
+    await (mode === 'mobile' ? save.tap() : save.click())
+    await chip.waitFor()
+    await sessionChip.waitFor()
+    assert.equal(await card.getAttribute('role'), null, 'Save preserves the native reference chip')
+    await editable.fill('')
+    await (mode === 'mobile' ? toggle.tap() : toggle.click())
+    await page.keyboard.insertText('/go')
+    const goal = menu.getByRole('option', { name: /goal/i }).first()
+    await goal.waitFor()
+    await (mode === 'mobile' ? goal.tap() : goal.click())
+    const command = editable.locator('[data-composer-command="goal"]')
+    await command.waitFor()
+    await (mode === 'mobile' ? save.tap() : save.click())
+    await command.waitFor()
     await page.close()
   }
 } finally {
