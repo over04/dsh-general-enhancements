@@ -57,7 +57,7 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
     const settled = body.messages?.some(message => Array.isArray(message.content) &&
       message.content.some(block => block.type === 'tool_result'))
     const call = write && !settled
-    const mode = ['mobile', 'short'].find(mode => body.messages.some(message =>
+    const mode = ['mobile', 'short', 'stop'].find(mode => body.messages.some(message =>
       JSON.stringify(message.content).includes('write test in ' + mode))) ?? 'desktop'
     const id = 'toolu_receive_rate_' + mode
     const emit = (type, value) => response.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...value }) + '\n\n')
@@ -69,7 +69,7 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
       await new Promise(resolve => setTimeout(resolve, 500))
       const content = '中文输入 '.repeat(256)
       const filePath = mode + '-rate.txt'
-      const count = mode === 'short' ? 1 : 12
+      const count = mode === 'short' ? 1 : mode === 'stop' ? 30 : 15
       const fragments = ['{"file_path":' + JSON.stringify(filePath) + ',"content":"',
         ...Array(count).fill(content), '"}']
       firstFragments.set(filePath, Date.now())
@@ -99,22 +99,23 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
     await writeFile(join(workspace, 'example.txt'), 'Mobile DSH test file\n')
     await mkdir(join(workspace, 'folder'))
     await writeFile(patch, `- id: workspace-controller
-    config:
-      documentsDirectory: ${JSON.stringify(documents)}
-  - id: session-telemetry-otel
-    disabled: true
-  - id: session-log-deepseek
-    config:
-      enabled: false
-  `)
+  config:
+    documentsDirectory: ${JSON.stringify(documents)}
+- id: session-telemetry-otel
+  disabled: true
+- id: session-log-deepseek
+  config:
+    enabled: false
+`)
     const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
     assert.equal((await exited(install)).code, 0, 'Git install')
     server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
-    for (const mode of ['desktop', 'mobile', 'short']) {
-      const page = await browser.newPage(mode === 'mobile'
+    for (const mode of ['desktop', 'mobile', 'short', 'stop']) {
+      const mobile = mode === 'mobile' || mode === 'stop'
+      const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'] }
         : { viewport: { width: 1280, height: 820 } })
       page.on('console', line => { if (line.type() === 'error') console.log(mode, line.text()) })
@@ -134,7 +135,7 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
       const editor = page.locator('[data-composer-input][contenteditable="true"]:visible').first()
       await onboarding.or(editor).first().waitFor()
       if (await onboarding.isVisible()) {
-        await (mode === 'mobile' ? onboarding.tap() : onboarding.click())
+        await (mobile ? onboarding.tap() : onboarding.click())
       }
       await editor.fill('Run a streamed write test in ' + mode + '.')
       await editor.press('Enter')
@@ -143,6 +144,29 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
         assert.equal((await readFile(join(workspace, 'short-rate.txt'), 'utf8')).length, '中文输入 '.length * 256)
         assert.ok((await page.evaluate(() => window.rateTrace)).every(entry => entry.value === null),
           'A call whose parameters finish within one second never shows the badge')
+        await page.close()
+        continue
+      }
+      if (mode === 'stop') {
+        const stop = page.locator('[data-composer-card]').getByRole('button', { name: /stop/i }).first()
+        await stop.waitFor()
+        await page.locator('[data-dsh-general-tool-rate="live"]').waitFor()
+        const assertSeatAtFloor = () => page.waitForFunction(() => {
+          const scroller = document.querySelector('[data-conversation-content][data-content-phase="active"] [data-conversation-scroll]')
+          const seat = scroller?.querySelector('[data-composer-seat]')
+          return seat && Math.abs(scroller.getBoundingClientRect().bottom - seat.getBoundingClientRect().bottom) <= 2 &&
+            window.innerHeight - scroller.getBoundingClientRect().bottom <= 40 &&
+            getComputedStyle(seat).position === 'sticky' && !seat.querySelector('[data-dsh-general-expanded]')
+        })
+        await assertSeatAtFloor()
+        await editor.focus()
+        await page.setViewportSize({ width: 390, height: 470 })
+        await assertSeatAtFloor()
+        await stop.tap()
+        await page.setViewportSize({ width: 390, height: 664 })
+        await stop.waitFor({ state: 'hidden' })
+        await assertSeatAtFloor()
+        assert.equal(await editor.isVisible(), true)
         await page.close()
         continue
       }
@@ -170,7 +194,13 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
       assert.ok(trace[0].time - firstFragments.get(mode + '-rate.txt') >= 980, 'Initial one second is hidden')
       assert.equal(trace[0].value, '↓ 0 B/s')
       assert.ok(trace.length > 5, 'The displayed rate traverses intermediate values')
-      assert.equal((await readFile(join(workspace, mode + '-rate.txt'), 'utf8')).length, '中文输入 '.length * 256 * 12)
+      const sustained = trace.filter(entry => entry.time - trace[0].time > 800).map(({ value }) =>
+        Number(value.match(/([\d.]+) /)[1]) * (value.includes('KB/s') ? 1000 : 1))
+      const expectedRate = Buffer.byteLength('中文输入 '.repeat(256)) / .26
+      assert.ok(sustained.length > 0 && sustained.every(rate => rate > expectedRate * .75 && rate < expectedRate * 1.25),
+        'A constant known UTF-8 payload is measured without sliding-window spikes or drops: ' + sustained.join(','))
+
+      assert.equal((await readFile(join(workspace, mode + '-rate.txt'), 'utf8')).length, '中文输入 '.length * 256 * 15)
       const openProcess = page.locator('[data-turn-process][aria-expanded="false"]').last()
       if (await openProcess.count()) await openProcess.click()
       const saved = page.locator('[data-dsh-general-tool-rate="settled"]')
