@@ -80,6 +80,11 @@
       "version": "0.1.0-dev.16",
       "source": "e6ae677dff933d3e11b664c25d0a7c9a0d4fc77c",
       "commit": "9ffa9dd22007e608028f52456a4b935edd83c8b4"
+    },
+    {
+      "version": "0.1.0-dev.17",
+      "source": "057956555ff3bec09da37cd7136bcc341bb2531a",
+      "commit": "3f740d19b851480ae3fe8db79ae48e03d03d3e43"
     }
   ]
 }
