@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const START_DEV = '9f7348678d88652a6d80e37db33f0c27e8008b79'
+const START_DEV = '68386c1160e2553dcdab7e248c2cfa2d294fea66'
 const BASELINE = [0, 1, 0]
 const LEGACY_PREFIX = 'refs/tags/dsh-dist/v'
 const DIST = 'refs/heads/dist'
@@ -40,7 +40,7 @@ function nextNumber(number) {
   return number + 1
 }
 
-export function publish({ cwd = process.cwd(), devBase = START_DEV, log = console.log } = {}) {
+export function publish({ cwd = process.cwd(), devBase = START_DEV, allowStable = false, approvedSource, log = console.log } = {}) {
   const git = (args, { env = {}, input } = {}) =>
     execFileSync('git', args, { cwd, env: { ...process.env, ...env }, input, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trimEnd()
   const read = (commit, file) => JSON.parse(git(['show', commit + ':' + file]))
@@ -153,20 +153,19 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
     }
   }
 
-  let stable = records.filter(row => row.channel === 'main').sort((a, b) => compareBase(b.base, a.base))[0]
-  let stableBase = stable?.base ?? BASELINE
-  let lastFingerprint = stable && runtimeFingerprint(stable.source)
-  const firstMainIndex = stable ? findStart(main, stable.source) : 0
-  for (const source of main.slice(firstMainIndex)) {
-    if (!hasRuntime(source)) continue
-    const fingerprint = runtimeFingerprint(source)
-    if (fingerprint === lastFingerprint) continue
-    stableBase = [stableBase[0], stableBase[1], nextNumber(stableBase[2])]
-    artifact(source, stableBase.join('.'), 'main')
-    lastFingerprint = fingerprint
+  const stable = records.filter(row => row.channel === 'main').sort((a, b) => compareBase(b.base, a.base))[0]
+  let nextStable = stable ? [stable.base[0], stable.base[1], nextNumber(stable.base[2])] : BASELINE
+  if (allowStable) {
+    // A single explicit approval promotes only the current main snapshot,
+    // never a backlog of commits that have not been approved for release.
+    const source = main.at(-1)
+    if (approvedSource && approvedSource !== source) throw Error('Main changed since approval; dispatch again for the current commit')
+    if (hasRuntime(source) && (!stable || runtimeFingerprint(source) !== runtimeFingerprint(stable.source))) {
+      artifact(source, nextStable.join('.'), 'main')
+      nextStable = [nextStable[0], nextStable[1], nextNumber(nextStable[2])]
+    }
   }
 
-  const nextStable = [stableBase[0], stableBase[1], nextNumber(stableBase[2])]
   let preview = records.reduce((previous, row) =>
     row.channel === 'dev' && compareBase(row.base, nextStable) === 0 ? Math.max(previous, row.preview) : previous, 0)
   const baseline = dev[firstDevIndex - 1]

@@ -4,6 +4,11 @@ on:
   push:
     branches: [main, dev]
   workflow_dispatch:
+    inputs:
+      publish_stable:
+        description: 'Approve publishing the current main commit as a stable release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -17,18 +22,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Test distribution publisher
         run: node --test scripts/publish-dsh.test.mjs
       - name: Publish pending distributions
         id: publish
+        env:
+          DSH_ALLOW_STABLE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
           import { publish } from './scripts/publish-dsh.mjs';
-          const published = publish();
+          const published = publish({ allowStable: process.env.DSH_ALLOW_STABLE === 'true', approvedSource: process.env.GITHUB_SHA });
           appendFileSync(process.env.GITHUB_OUTPUT, 'changed=' + (published.length > 0) + '\n');
           JS
       - name: Trigger index sync
