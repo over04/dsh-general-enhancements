@@ -2,9 +2,9 @@
   "format": 1,
   "releases": [
     {
-      "version": "0.1.0",
+      "version": "0.1.0-dev.1",
       "source": "9f7348678d88652a6d80e37db33f0c27e8008b79",
-      "commit": "1bd8bde51c083492958859db96384ae1e0736471"
+      "commit": "e1aee12fbf5c42a8d1e6799d59af332bb3176bcc"
     }
   ]
 }
