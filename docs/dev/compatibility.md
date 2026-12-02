@@ -1,6 +1,6 @@
 # 兼容性报告
 
-适用范围：`dsh-general-enhancements 0.1.0` dev 预览系列。功能范围：对话输入框弹窗、页面刷新、工具调用流量与输出 token。插件加载到 DSH Web profile。
+适用范围：`dsh-general-enhancements 0.1.0` dev 预览系列。功能范围：对话输入框弹窗、页面刷新、模型响应流量、输出 token 与单工具中断。插件加载到 DSH Web profile。
 
 ## DSH 版本
 
@@ -24,6 +24,7 @@
 | 页面刷新 | 桌面和移动 WebKit 验证首页及已有会话：刷新只出现在展开的左侧栏顶部；实际刷新后仍停留在原页面 |
 | 模型响应流量及输出 token | DSH Web：对照未压缩的 write 响应与 gzip 压缩的 edit 响应，校验完整 HTTP 响应体字节数和工具正常执行。另用并发 HTTP 测试区分 DeepSeek Messages 与 OpenAI Responses 的请求归属；思考和正文估算分别显示。 |
 | 普通输入框 | iPhone 13 配置的移动 WebKit：不打开编辑弹窗，验证停止生成及缩放、恢复视口期间，输入框与任务栏仍处于会话底部。 |
+| 单工具中断 | DSH Web 0.2.2-rc.5 移动 WebKit：中断正在运行的 Bash，验证英文错误交回模型，同轮继续。独立测试覆盖主、子代理的相同调用 ID 及同批其它工具。 |
 | 中文输入法 | 已模拟候选确认事件，未产生多余换行；未在手机系统键盘上实测 |
 | 实体 iPhone Safari、Android、DSH 桌面客户端 | 尚未测试 |
 
@@ -35,6 +36,7 @@
 | --- | --- | --- |
 | DSH 移动端优化 `0.1.1-dev.8` | 侧栏、翻译滚动、终端输入 | 三个插件在 DSH `0.2.2-rc.5` 同装时，对话弹窗回归通过 |
 | DSH 沙箱权限请求兼容 `0.2.1` | Host 权限请求 | 三个插件在 DSH `0.2.2-rc.5` 同装时，对话弹窗回归通过 |
+| @linxin666/dsh-ssh 0.4.22 | DSH Web 0.2.3-alpha.2；Linux 的 ssh_exec | 已对照专用控制通道与不响应 SSH 信号的回环 SSH 服务，检查命令进程实际退出。 |
 | Better Sidebar | DSH 侧栏 | 尚未联测 |
 | 机器翻译实验插件 | 思考内容翻译 | 尚未联测 |
 

@@ -1,0 +1,194 @@
+/** Test the installed tool-argument receive total against DSH Web in desktop and mobile WebKit. */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { spawn } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { createServer } from 'node:http'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { devices, webkit } from 'playwright-core'
+import { createGzip, constants as zlib } from 'node:zlib'
+
+const binary = process.env.DSH_BIN ?? 'dsh'
+const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
+test('single tool interrupt keeps model turn active', { timeout: 150_000 }, async () => {
+  const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
+  const home = join(fixture, 'dsh')
+  const documents = join(fixture, 'Documents')
+  const workspace = join(documents, 'deepseek-harness', 'default-workspace')
+  const patch = join(fixture, 'web.patch.yml')
+  const env = { ...process.env, HOME: fixture, DSH_HOME: home, PNPM_HOME: join(fixture, 'pnpm'),
+    XDG_CACHE_HOME: join(fixture, 'cache'), DEEPSEEK_API_KEY: 'sk-local-browser-fixture' }
+
+  function exited(child) {
+    return new Promise((resolveExit, reject) => {
+      child.once('error', reject)
+      child.once('exit', (code, signal) => resolveExit({ code, signal }))
+    })
+  }
+  async function boot(child, exit) {
+    let buffer = ''
+    let timer
+    try {
+      return await Promise.race([
+        exit.then(({ code }) => { throw Error('DSH Web exited before startup: ' + code) }),
+        new Promise((resolveAddress, reject) => {
+          timer = setTimeout(() => reject(Error('DSH Web did not announce its URL')), 30_000)
+          for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
+            buffer = (buffer + chunk).slice(-32_768)
+            const url = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0]
+            if (url) resolveAddress(url)
+          })
+        }),
+      ])
+    } finally { clearTimeout(timer) }
+  }
+  let browser, server, serverExit, modelResult, sshServer
+  const useSsh = !!process.env.DSH_SSH_PACKAGE
+  const tool = useSsh ? 'ssh_exec' : 'bash'
+  const wholeStop = useSsh && process.env.DSH_TEST_WHOLE_STOP === '1'
+  const sockets = new Set()
+  const children = new Set()
+  const mock = createServer(async (req,res)=>{
+    let raw=''
+    for await(const c of req) raw+=c
+    if(!req.url?.endsWith('/messages')) {res.writeHead(404).end();return}
+    const body=JSON.parse(raw)
+    const results=(body.messages??[]).flatMap(row=>Array.isArray(row.content)?row.content.filter(b=>b.type==='tool_result'):[])
+    const id='toolu_interrupt_demo'
+    const call=body.tools?.some(t=>t.name===tool) && !results.length
+    if(results.length) modelResult=results.find(r=>r.tool_use_id===id)
+    const emit=(type, fields)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n')
+    res.writeHead(200,{'content-type':'text/event-stream'})
+    emit('message_start',{message:{id:'msg_fixture',type:'message',role:'assistant',model:body.model,content:[],
+      usage:{input_tokens:10,output_tokens:0}}})
+    if(call){
+      emit('content_block_start',{index:0,content_block:{type:'tool_use',id,name:tool,input:{}}})
+      emit('content_block_delta',{index:0,delta:{type:'input_json_delta',
+        partial_json:JSON.stringify(useSsh ? {
+          alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
+        } : {command:'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
+    } else {
+      emit('content_block_start',{index:0,content_block:{type:'text',text:''}})
+      emit('content_block_delta',{index:0,delta:{type:'text_delta',text:'Model continued in the same turn.'}})
+    }
+    emit('content_block_stop',{index:0})
+    emit('message_delta',{delta:{stop_reason:call?'tool_use':'end_turn'},usage:{output_tokens:10}})
+    emit('message_stop',{})
+    res.end()
+  })
+  try {
+    await new Promise(r=>mock.listen(0,'127.0.0.1',r))
+    env.DEEPSEEK_BASE_URL='http://127.0.0.1:'+mock.address().port
+    for(const dir of [home,workspace,env.PNPM_HOME,env.XDG_CACHE_HOME]) await mkdir(dir,{recursive:true})
+    if (useSsh) {
+      const {Server} = createRequire(resolve(process.env.DSH_SSH_MODULE_ROOT, 'fixture.cjs'))('ssh2')
+      const hostKey = generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs1',format:'pem'})
+      sshServer = new Server({hostKeys:[hostKey]}, client => {
+        sockets.add(client)
+        client.once('close',()=>sockets.delete(client))
+        client.on('authentication', ctx => ctx.method==='password' && ctx.username==='fixture' && ctx.password==='fixture' ? ctx.accept() : ctx.reject())
+        client.on('session', accept => {
+          const session = accept()
+          session.on('signal', () => {}) // The server deliberately ignores SSH signal requests.
+          session.on('exec',(accept, _reject, data)=>{
+            const stream=accept()
+            const child=spawn('/bin/sh',['-c',data.command],{cwd:workspace,env:{...env,SHELL:'/bin/sh'}})
+            children.add(child)
+            child.stdout.pipe(stream,{end:false})
+            child.stderr.pipe(stream.stderr,{end:false})
+            child.on('close',code=>{children.delete(child);stream.exit(code ?? 255);stream.end()})
+          })
+        })
+      })
+      await new Promise(resolve=>sshServer.listen(0,'127.0.0.1',resolve))
+      await writeFile(join(home,'dsh-ssh.json'),JSON.stringify({version:1,hosts:[{
+        alias:'loopback-test',host:'127.0.0.1',port:sshServer.address().port,user:'fixture',
+        auth:{kind:'password',password:'fixture'},proxyJump:[],tags:[],createdAt:1,updatedAt:1
+      }]}),{mode:0o600})
+    }
+    await writeFile(patch,`- id: workspace-controller
+  config:
+    documentsDirectory: ${JSON.stringify(documents)}
+- id: session-telemetry-otel
+  disabled: true
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: session-title-llm
+  disabled: true
+`)
+    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',join(fixture,'store')],{env,cwd:fixture,stdio:'inherit'})
+    assert.equal((await exited(install)).code,0)
+    if (useSsh) {
+      // Exercise the pure-JS SSH transport; do not run optional native builds.
+      const settings=join(home,'profiles','web','pnpm-workspace.yaml')
+      const prior=await readFile(settings,'utf8').catch(()=>'')
+      await writeFile(settings,prior+'\nallowBuilds:\n  ssh2: false\n  cpu-features: false\n')
+      const add=spawn(binary,['plugin','--profile','web','add','file:'+process.env.DSH_SSH_PACKAGE,'--store-dir',join(fixture,'store')],{env,cwd:fixture,stdio:'inherit'})
+      assert.equal((await exited(add)).code,0,'Install published @linxin666/dsh-ssh')
+    }
+    server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{env,cwd:workspace})
+    serverExit=exited(server)
+    const url=await boot(server,serverExit)
+    browser=await webkit.launch({executablePath:resolve(process.env.BROWSER_EXECUTABLE)})
+    const page=await browser.newPage({...devices['iPhone 13']})
+    page.setDefaultTimeout(12000)
+    await page.goto(url,{waitUntil:'domcontentloaded'})
+    const start=page.getByRole('button',{name:'Continue',exact:true})
+    const editor=page.locator('[data-composer-input][contenteditable="true"]:visible').first()
+    await start.or(editor).first().waitFor()
+    if(await start.isVisible()) await start.tap()
+    await editor.fill('Run the long fixture command.')
+    await editor.press('Enter')
+    const interrupt=page.locator('[data-chat-call-id="toolu_interrupt_demo"] [data-dsh-general-interrupt]')
+    try {
+      await interrupt.waitFor()
+      let pid
+      if(useSsh){
+        for(let i=0;i<30&&!pid;i++){
+          pid=await readFile(join(workspace,'worker.pid'),'utf8').catch(()=>undefined)
+          if(!pid) await new Promise(r=>setTimeout(r,100))
+        }
+        assert.match(pid,/^\d+$/,'The remote shell started')
+      }
+      if(wholeStop){
+        const nativeStop=page.locator('[data-composer-card]').getByRole('button',{name:'Stop',exact:true}).first()
+        await nativeStop.tap()
+        await nativeStop.waitFor({state:'hidden',timeout:7000})
+        assert.equal(modelResult,undefined,'Whole-turn stop does not spend another model request')
+      }else{
+        await interrupt.tap()
+        await page.getByText('Model continued in the same turn.',{exact:true}).last().waitFor({state:'attached',timeout:7000})
+        assert.equal(modelResult?.is_error,true)
+        assert.ok(JSON.stringify(modelResult?.content).includes('Tool call interrupted by the user.'))
+        assert.ok(!JSON.stringify(modelResult?.content).includes('wrong'))
+      }
+      if(useSsh) {
+        const stat=await readFile('/proc/'+pid+'/stat','utf8').catch(()=>null)
+        assert.ok(!stat || /\) [ZX] /.test(stat), 'The Linux SSH shell actually exited')
+        await assert.rejects(readFile(join(workspace,'late.txt')),{code:'ENOENT'})
+      }
+    } catch(error) {
+      console.log('UI:',(await page.locator('body').innerText()).slice(-2000),'provider result',modelResult)
+      throw error
+    }
+  } finally {
+    await browser?.close()
+    if(server?.exitCode==null) {
+      server?.kill('SIGTERM')
+      await Promise.race([serverExit?.catch(()=>{}),new Promise(r=>setTimeout(r,1500))])
+      if(server?.exitCode==null) server?.kill('SIGKILL')
+      server?.stdout.destroy()
+      server?.stderr.destroy()
+    }
+    for(const child of children) child.kill()
+    for(const client of sockets) client.end()
+    if(sshServer) await new Promise(resolve=>sshServer.close(resolve))
+    mock.closeAllConnections()
+    await new Promise(r=>mock.close(r))
+    await rm(fixture,{recursive:true,force:true})
+  }
+})
