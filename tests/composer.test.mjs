@@ -66,6 +66,19 @@ try {
     const page = await browser.newPage(mode === 'mobile'
       ? { ...devices['iPhone 13'], defaultTimeout: 12_000 }
       : { viewport: { width: 1280, height: 820 }, defaultTimeout: 12_000 })
+    if (mode === 'mobile') await page.addInitScript(() => {
+      const real = window.visualViewport
+      const simulated = new EventTarget()
+      let override
+      for (const key of ['width', 'height', 'offsetLeft', 'offsetTop', 'pageLeft', 'pageTop', 'scale'])
+        Object.defineProperty(simulated, key, { get: () => override?.[key] ?? real[key] })
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: simulated })
+      window.setTestVisualViewport = rect => {
+        override = rect
+        simulated.dispatchEvent(new Event('scroll'))
+        simulated.dispatchEvent(new Event('resize'))
+      }
+    })
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     const onboarding = page.getByRole('button', { name: 'Continue', exact: true })
     const editable = page.locator('[data-composer-input][contenteditable="true"]:visible').first()
@@ -78,12 +91,25 @@ try {
     await toggle.waitFor()
     const textHeight = () => card.locator('[data-input-scroll]').evaluate(node => node.clientHeight)
     const nativeSize = await textHeight()
+    const originalSend = await card.getByRole('button', { name: 'Send message', exact: true }).elementHandle()
     await editable.fill('first')
     const original = await editable.elementHandle()
     await (mode === 'mobile' ? toggle.tap() : toggle.click())
-    assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
     assert.ok(await textHeight() > nativeSize + 60, mode + ' gives a useful multi-line editing area')
     assert.equal(await original.evaluate(node => node === document.querySelector('[data-composer-input][contenteditable="true"]')), true)
+    assert.equal(await card.getAttribute('role'), 'dialog')
+    assert.equal(await card.evaluate(node => node.matches(':popover-open')), true)
+    assert.equal(await editable.getAttribute('enterkeyhint'), 'enter')
+    assert.equal(await originalSend.evaluate(node => node.isConnected && node.getAttribute('aria-label') === 'Send message'), true)
+    assert.equal(await editable.evaluate(node => document.activeElement === node), true)
+    if (mode === 'mobile') {
+      await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 280, offsetLeft: 0, offsetTop: 57 }))
+      const panel = await card.boundingBox()
+      assert.ok(panel.y >= 57 && panel.y + panel.height <= 337, 'Popup stays in unobscured visual viewport')
+      assert.ok(panel.x >= 0 && panel.x + panel.width <= 390, 'Popup fits narrow phone')
+      assert.ok(await textHeight() >= 110, 'The keyboard leaves usable draft height')
+    }
     await editable.focus()
     await page.keyboard.press('End')
     await page.keyboard.press('Enter')
@@ -103,8 +129,11 @@ try {
     })
     assert.match(await editable.innerText(), /^first\nsecond\nthird\s*$/, 'IME confirmation does not add a paragraph')
     await (mode === 'mobile' ? toggle.tap() : toggle.click())
-    assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
     assert.match(await editable.innerText(), /first\nsecond\nthird/)
+    assert.equal(await card.getAttribute('role'), null)
+    assert.equal(await card.evaluate(node => node.matches(':popover-open')), false)
+    assert.equal(await editable.getAttribute('enterkeyhint'), null)
     assert.ok(await textHeight() < nativeSize + 110, 'Collapse restores native sizing')
     await page.close()
   }
