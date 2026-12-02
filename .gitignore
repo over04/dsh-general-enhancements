@@ -1,0 +1,6 @@
+node_modules/
+*.tgz
+.matrix/
+.verify/
+__pycache__/
+.retry*/
