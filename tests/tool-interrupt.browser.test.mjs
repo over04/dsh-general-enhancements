@@ -13,7 +13,7 @@ import { createGzip, constants as zlib } from 'node:zlib'
 
 const binary = process.env.DSH_BIN ?? 'dsh'
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
-test('single tool interrupt keeps model turn active', { timeout: 150_000 }, async () => {
+test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
   const home = join(fixture, 'dsh')
   const documents = join(fixture, 'Documents')
@@ -48,6 +48,8 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
   let browser, server, serverExit, modelResult, sshServer
   const useSsh = !!process.env.DSH_SSH_PACKAGE
   const ptc = process.env.DSH_TEST_PTC
+  const steer = process.env.DSH_TEST_STEER === '1'
+  const received = []
   const tool = ptc ? 'run_code' : useSsh ? 'ssh_exec' : 'bash'
   const wholeStop = useSsh && process.env.DSH_TEST_WHOLE_STOP === '1'
   const sockets = new Set()
@@ -59,7 +61,8 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
     const body=JSON.parse(raw)
     const results=(body.messages??[]).flatMap(row=>Array.isArray(row.content)?row.content.filter(b=>b.type==='tool_result'):[])
     const id='toolu_interrupt_demo'
-    const call=body.tools?.some(t=>t.name===tool) && !results.length
+    const call=body.tools?.some(t=>t.name===tool) && !results.length && (!steer || received.length === 0)
+    if (steer) received.push(JSON.stringify(body.messages))
     if(results.length) modelResult=results.find(r=>r.tool_use_id===id)
     const emit=(type, fields)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n')
     res.writeHead(200,{'content-type':'text/event-stream'})
@@ -75,7 +78,7 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
             "try { await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'}); } " +
             "catch (error) { inspect(error.message); } inspect('Program continued after tool interruption.');",
           description:'PTC interrupt fixture',
-        } : {command:'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
+        } : {command:steer ? 'sleep 70' : 'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
     } else {
       emit('content_block_start',{index:0,content_block:{type:'text',text:''}})
       emit('content_block_delta',{index:0,delta:{type:'text_delta',text:'Model continued in the same turn.'}})
@@ -142,6 +145,10 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
     browser=await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
     const page=await browser.newPage(process.env.DSH_TEST_DESKTOP ? {viewport:{width:1280,height:800}} : devices['iPhone 13'])
     page.setDefaultTimeout(12000)
+    if (steer) {
+      page.on('pageerror', error => console.log('Page error:', error.message))
+      page.on('console', entry => { if (entry.type() === 'error') console.log('Web error:', entry.text()) })
+    }
     await page.goto(url,{waitUntil:'domcontentloaded'})
     const start=page.getByRole('button',{name:'Continue',exact:true})
     const editor=page.locator('[data-composer-input][contenteditable="true"]:visible').first()
@@ -153,6 +160,57 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
     const buttonSelector='[data-dsh-general-interrupt]'
     const interrupt=root.locator(buttonSelector)
     try {
+      if (steer) {
+        await interrupt.waitFor()
+        const submit = async (value, mode) => {
+          await editor.fill(value)
+          const send = page.locator('[data-composer-card]').getByRole('button',{name:/^(Queue message|Steer message)$/})
+          const preferred = await send.getAttribute('aria-label')
+          if (preferred === (mode === 'steer' ? 'Steer message' : 'Queue message')) await send.click()
+          else await editor.press('Control+Enter')
+          await editor.filter({hasText:value}).waitFor({state:'hidden'})
+        }
+        const dock = page.locator('[data-queue-dock]')
+        const panel = page.locator('[data-dsh-general-merged-queue] [data-queue-dock]')
+        const queuedText = 'Ordinary next turn fixture'
+        const typo = 'steer typooo fixture'
+        const removed = 'steer removable fixture'
+        const corrected = 'steer corrected fixture'
+        await submit(queuedText, 'queue')
+        await submit(typo, 'steer')
+        await panel.getByRole('button',{name:'2 queued messages'}).waitFor()
+        if (process.env.DSH_TEST_STEER_RELOAD) {
+          await page.reload({waitUntil:'domcontentloaded'})
+          await panel.getByRole('button',{name:'2 queued messages'}).waitFor()
+        }
+        await panel.getByRole('button',{name:'2 queued messages'}).click()
+        assert.equal(await dock.count(),1)
+        const steerRow = panel.locator('[data-dsh-general-steering-row]').filter({hasText:typo})
+        await steerRow.getByRole('button',{name:'Edit queued message'}).waitFor()
+        assert.equal(await steerRow.getByRole('button',{name:/^Steer( queued)? message$/}).count(),0)
+        assert.equal(await page.locator('[data-pending-steering]:visible').count(),0)
+        await steerRow.getByRole('button',{name:'Edit queued message'}).click()
+        const edit = panel.getByRole('textbox',{name:'Edit queued message'})
+        await edit.fill(corrected)
+        await panel.getByRole('button',{name:'Save queued message'}).click()
+        await panel.getByText(corrected,{exact:true}).waitFor()
+        await submit(removed,'steer')
+        const removedRow = panel.locator('[data-dsh-general-steering-row]').filter({hasText:removed})
+        await removedRow.getByRole('button',{name:'Remove queued message'}).click()
+        await removedRow.waitFor({state:'hidden'})
+        assert.equal(received.length, 1, 'no model request while the tool is running')
+        await interrupt.click()
+        await page.getByRole('textbox').first().waitFor()
+        for(let attempt=0;attempt<150&&!received.some(r=>r.includes(queuedText));attempt++) {
+          await new Promise(resolve=>setTimeout(resolve,50))
+        }
+        const steerRequest=received.find(r=>r.includes(corrected))
+        assert.ok(steerRequest, 'the edited steer reaches the model at the next step')
+        assert.ok(!steerRequest.includes(queuedText), 'ordinary queued message waits for the next turn')
+        assert.ok(received.some(r=>r.includes(queuedText)), 'ordinary queue entry reaches the model in its turn')
+        assert.ok(received.every(r=>!r.includes(typo)&&!r.includes(removed)), 'original and withdrawn text never reach the model')
+        return
+      }
       if (ptc) {
         await root.locator("[data-program-call], [data-tool=run_code]").first().waitFor()
         const compact = (await root.locator('[data-program-call]').count()) > 0
@@ -217,6 +275,8 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
         await assert.rejects(readFile(join(workspace,'late.txt')),{code:'ENOENT'})
       }
     } catch(error) {
+      if (steer) console.log('Dock counts:', await page.locator('[data-queue-dock]').count(),
+        await page.locator('[data-dsh-general-merged-queue]').count(), page.url().split('?')[0])
       console.log('UI:',(await page.locator('body').innerText()).slice(-2000),'provider result',modelResult)
       throw error
     }
