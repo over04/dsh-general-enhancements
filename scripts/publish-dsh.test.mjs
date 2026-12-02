@@ -32,7 +32,9 @@ test('only publishes runtime changes, catches up pending snapshots, advances sta
     const lock = JSON.parse(git(remote, 'show', tag + ':package-lock.json'))
     assert.equal(lock.version, version)
     assert.equal(lock.packages[''].version, version)
-    assert.equal(git(remote, 'diff', '--name-only', parent, row.releaseCommit), 'package-lock.json\npackage.json')
+    const sourceVersion = JSON.parse(git(remote, 'show', parent + ':package.json')).version
+    assert.equal(git(remote, 'diff', '--name-only', parent, row.releaseCommit),
+      sourceVersion === version ? '' : 'package-lock.json\npackage.json')
   }
   try {
     git(remote, 'init', '--bare')
@@ -84,6 +86,7 @@ test('only publishes runtime changes, catches up pending snapshots, advances sta
     git(source, 'push', 'origin', 'main')
     assert.deepEqual(run(), [], 'merging to main never publishes a stable version without approval')
     assert.equal(JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json')).releases.some(row => !row.version.includes('-')), false)
+    assert.throws(() => publish({ cwd: source, devBase, allowStable: true, approvedSource: boot, log() {} }), /Main changed since approval/)
     const stable = run(true)
     assert.equal(stable.length, 1)
     check(stable[0], '0.1.0', firstStable)
