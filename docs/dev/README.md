@@ -12,7 +12,7 @@
 
 ## 输出 token 计数
 
-按本次请求的模型选择分词器。DeepSeek V4 和 V4.1 的普通文本词表与合并规则相同，使用 [DeepSeek 官方词表](https://github.com/deepseek-ai/deepseek-recipe/tree/935817c66f5d6e64838f419692545f06787e485f/static/tokenizers) 的共用内容；GPT-5、GPT-4o、GPT-4.1 和 o 系列使用 o200k，旧 GPT-4 与 GPT-3.5 Turbo 使用 cl100k。未识别的模型使用 o200k 作为通用估算，提示文字区分两者。
+将本次请求的模型 ID 末段转为小写，先使用精确别名和型号前缀；未命中时再搜索已知型号子串，具体型号优先于宽泛系列。DeepSeek V4 和 V4.1 的普通文本词表与合并规则相同，使用 [DeepSeek 官方词表](https://github.com/deepseek-ai/deepseek-recipe/tree/935817c66f5d6e64838f419692545f06787e485f/static/tokenizers) 的共用内容；GPT-5、GPT-4o、GPT-4.1 和 o 系列使用 o200k，旧 GPT-4 与 GPT-3.5 Turbo 使用 cl100k。未识别的模型使用 o200k 作为通用估算，提示文字区分两者。
 
 宿主按输出块拼接流式增量，结束时使用原生最终文本覆盖累积内容。思考与正文分别计数，工具参数及协议元数据不参与。分词在线程中执行，浏览器只读取数字。结果以 ≈ 和数字、K、M 显示，与模型供应商的计费用量分开。
 
