@@ -35,6 +35,11 @@
       "version": "0.1.0-dev.7",
       "source": "987cc951aba500c16506db98888c1c5ade1e54d8",
       "commit": "0a9f502044a1043c3a267ff57c7aecdace159e34"
+    },
+    {
+      "version": "0.1.0-dev.8",
+      "source": "af749ccc0274aee64c8e8c423ca1156dc1d908af",
+      "commit": "cc52a6e3cc2103bf6942ec460cb90ac8af72d1fa"
     }
   ]
 }
