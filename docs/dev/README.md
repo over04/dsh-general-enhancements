@@ -1,5 +1,0 @@
-# 开发
-
-客户端沿用 DSH 的原生编辑器和发送按钮。放大状态下，回车走原生换行路径；中文输入法候选确认和草稿保持由 DSH 编辑器处理。
-
-运行 `npm ci` 和 `npm test`。浏览器回归测试使用 Playwright WebKit 和 Lexical；通过 `BROWSER_EXECUTABLE` 指定 WebKit 可执行文件。
