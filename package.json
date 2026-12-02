@@ -1,6 +1,6 @@
 {
   "name": "dsh-general-enhancements",
-  "version": "0.1.0",
+  "version": "0.1.0-dev.2",
   "description": "DSH 通用优化：对话输入框放大和多行编辑",
   "type": "module",
   "license": "MIT",
