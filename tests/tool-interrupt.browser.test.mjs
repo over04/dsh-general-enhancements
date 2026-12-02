@@ -1,4 +1,4 @@
-/** Test the installed tool-argument receive total against DSH Web in desktop and mobile WebKit. */
+/** Test tool cancellation against an installed DSH Web with mobile or desktop WebKit. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn } from 'node:child_process'
@@ -47,7 +47,8 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
   }
   let browser, server, serverExit, modelResult, sshServer
   const useSsh = !!process.env.DSH_SSH_PACKAGE
-  const tool = useSsh ? 'ssh_exec' : 'bash'
+  const ptc = process.env.DSH_TEST_PTC
+  const tool = ptc ? 'run_code' : useSsh ? 'ssh_exec' : 'bash'
   const wholeStop = useSsh && process.env.DSH_TEST_WHOLE_STOP === '1'
   const sockets = new Set()
   const children = new Set()
@@ -69,6 +70,11 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
       emit('content_block_delta',{index:0,delta:{type:'input_json_delta',
         partial_json:JSON.stringify(useSsh ? {
           alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
+        } : ptc ? {
+          code: (ptc === 'group' ? "await tools.bash({command:'printf first', description:'First fixture'}); " : '') +
+            "try { await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'}); } " +
+            "catch (error) { inspect(error.message); } inspect('Program continued after tool interruption.');",
+          description:'PTC interrupt fixture',
         } : {command:'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
     } else {
       emit('content_block_start',{index:0,content_block:{type:'text',text:''}})
@@ -119,7 +125,7 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
     enabled: false
 - id: session-title-llm
   disabled: true
-`)
+${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
     const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',join(fixture,'store')],{env,cwd:fixture,stdio:'inherit'})
     assert.equal((await exited(install)).code,0)
     if (useSsh) {
@@ -133,18 +139,57 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
     server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{env,cwd:workspace})
     serverExit=exited(server)
     const url=await boot(server,serverExit)
-    browser=await webkit.launch({executablePath:resolve(process.env.BROWSER_EXECUTABLE)})
-    const page=await browser.newPage({...devices['iPhone 13']})
+    browser=await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
+    const page=await browser.newPage(process.env.DSH_TEST_DESKTOP ? {viewport:{width:1280,height:800}} : devices['iPhone 13'])
     page.setDefaultTimeout(12000)
     await page.goto(url,{waitUntil:'domcontentloaded'})
     const start=page.getByRole('button',{name:'Continue',exact:true})
     const editor=page.locator('[data-composer-input][contenteditable="true"]:visible').first()
     await start.or(editor).first().waitFor()
-    if(await start.isVisible()) await start.tap()
+    if(await start.isVisible()) await start.click()
     await editor.fill('Run the long fixture command.')
     await editor.press('Enter')
-    const interrupt=page.locator('[data-chat-call-id="toolu_interrupt_demo"] [data-dsh-general-interrupt]')
+    const root=page.locator('[data-chat-call-id="toolu_interrupt_demo"]')
+    const buttonSelector='[data-dsh-general-interrupt]'
+    const interrupt=root.locator(buttonSelector)
     try {
+      if (ptc) {
+        await root.locator("[data-program-call], [data-tool=run_code]").first().waitFor()
+        const compact = (await root.locator('[data-program-call]').count()) > 0
+        const parent = root.locator('[data-program-call] [data-disclosure-header], [data-tool="run_code"] [data-disclosure-header]').first()
+        const child = root.locator('[data-subcalls]').locator(buttonSelector)
+        const targeted = ptc === 'group'
+          ? root.getByRole('button',{name:'Interrupt group',exact:true})
+          : compact ? parent.getByRole('button',{name:'Interrupt',exact:true}) : child
+        await (compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')).first().waitFor()
+        await targeted.waitFor()
+        assert.equal(await root.locator(buttonSelector).count(), ptc === 'group' && !compact ? 2 : 1)
+        if (compact) {
+          await parent.locator('[aria-expanded="false"]').first().click()
+          await child.waitFor()
+          assert.equal(await root.locator(buttonSelector).count(), ptc === 'group' ? 2 : 1)
+        }
+        await child.waitFor()
+        const rowEdge = await root.evaluate(el => el.getBoundingClientRect().right)
+        for (const button of await root.locator(buttonSelector).all()) {
+          const box = await button.boundingBox()
+          assert.ok(Math.abs(box.x + box.width - rowEdge) < 2, 'right edges align')
+          assert.equal(await button.evaluate(el => getComputedStyle(el).borderRightWidth), '0px')
+        }
+        if (compact && ptc === 'single') {
+          await parent.locator('[aria-expanded="true"]').first().click()
+          await targeted.waitFor()
+          await targeted.click()
+        } else {
+          await (ptc === 'group' ? root.getByRole('button',{name:'Interrupt group',exact:true}) : child).click()
+        }
+        await page.getByText('Model continued in the same turn.',{exact:true}).last().waitFor({state:'attached',timeout:7000})
+        const result = JSON.stringify(modelResult?.content)
+        assert.ok(result.includes('Tool call interrupted by the user.'))
+        if (ptc === 'single') assert.ok(result.includes('Program continued after tool interruption.'))
+        else assert.equal(modelResult?.is_error,true)
+        return
+      }
       await interrupt.waitFor()
       let pid
       if(useSsh){
@@ -155,7 +200,7 @@ test('single tool interrupt keeps model turn active', { timeout: 150_000 }, asyn
         assert.match(pid,/^\d+$/,'The remote shell started')
       }
       if(wholeStop){
-        const nativeStop=page.locator('[data-composer-card]').getByRole('button',{name:'Stop',exact:true}).first()
+        const nativeStop=page.locator('[data-composer-card]').getByRole('button',{name:/stop/i}).first()
         await nativeStop.tap()
         await nativeStop.waitFor({state:'hidden',timeout:7000})
         assert.equal(modelResult,undefined,'Whole-turn stop does not spend another model request')

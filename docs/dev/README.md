@@ -14,6 +14,8 @@
 
 在已通过原生工具策略并进入执行的调用上，按会话和调用 ID 绑定中断。中断触发该调用的信号，不改变调用者的终止信号。工具完成收尾后，模型收到 `TOOL_INTERRUPTED_BY_USER`，正文为 `Tool call interrupted by the user.`。
 
+PTC 子调用按照执行器提供的根调用 ID 归组。只有一条子调用时，中断按钮绑定子调用；折叠时由标题栏承载同一个操作。已有多条子调用时，标题栏提供「中断整组」，展开后各运行中子调用仍可单独中断。按钮与工具标题行右端对齐，沿用 DSH 的颜色、圆角和交互状态。
+
 `@linxin666/dsh-ssh` 的 `ssh_exec` 使用连接池中的专用控制通道。具备 Python 3 和 Linux 进程检查的主机为命令创建独立进程组，以进程组标识和启动标识核对归属。中断仅终止该进程组，确认退出后才向模型返回中断结果。
 
 运行 `npm ci` 和 `npm test`。浏览器回归测试使用 Playwright WebKit 和真实 DSH Web 服务；通过 `BROWSER_EXECUTABLE` 指定 WebKit 可执行文件。

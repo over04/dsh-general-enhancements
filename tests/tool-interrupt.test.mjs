@@ -42,6 +42,42 @@ test('Interrupt targets exactly one call in one agent, retaining all caller sign
   }finally{naturallyFinish();await dispose()}
 })
 
+test('PTC group stays grouped after an earlier sub-call settles', async () => {
+  let dispatch, route
+  const dispose = mountToolInterrupt({
+    inject() {},
+    on(_e, fn) { dispatch = fn; return () => {} },
+    connection:{fetch:{register(r){route=r;return()=>{}}}},
+  })
+  const lifetime = new AbortController()
+  const entry = (callId, name, session = 'agent') => ({
+    agent:{session:{id:session}}, callId, rootCallId:'program', name, signal:lifetime.signal,
+  })
+  const group = entry('program','run_code')
+  let settleGroup, settleLeaf
+  const groupRun = dispatch(group, () => new Promise(r => { settleGroup = r }))
+  const get = async () => (await route.fetch(new Request(
+    'http://localhost'+route.path+'?session=agent'))).json()
+  try {
+    await dispatch(entry('unrelated','bash','other-agent'), async () => ({}))
+    assert.deepEqual((await get())[0].children, [])
+    await dispatch(entry('first','bash'), async () => ({}))
+    assert.deepEqual((await get())[0].children, ['first'])
+    const leafRun = dispatch(entry('second','bash'), () => new Promise(r => { settleLeaf = r }))
+    assert.deepEqual(await get(), [
+      {call:'program',pending:false,children:['first','second']},
+      {call:'second',pending:false},
+    ])
+    settleLeaf({})
+    await leafRun
+    assert.deepEqual((await get())[0].children, ['first','second'])
+  } finally {
+    settleGroup({})
+    await groupRun
+    await dispose()
+  }
+})
+
 test('SSH command group stops while an unrelated process remains live', {skip:process.platform!=='linux'}, async()=>{
   const {makeSshInterrupt}=await import('../lib/ssh-interrupt.js')
   const {spawn}=await import('node:child_process')
