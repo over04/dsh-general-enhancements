@@ -45,6 +45,7 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
 
   // A loopback Messages-compatible fixture streams arguments for an ordinary write tool.
   const firstFragments = new Map()
+  let mobileGap
   const mock = createServer(async (request, response) => {
     let raw = ''
     for await (const chunk of request) raw += chunk
@@ -72,8 +73,14 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
       const count = mode === 'short' ? 1 : mode === 'stop' ? 30 : 15
       const fragments = ['{"file_path":' + JSON.stringify(filePath) + ',"content":"',
         ...Array(count).fill(content), '"}']
+      if (mode === 'mobile') fragments.splice(-1, 0, ...Array(6).fill('慢'.repeat(64)))
       firstFragments.set(filePath, Date.now())
-      for (const partial_json of fragments) {
+      for (const [i, partial_json] of fragments.entries()) {
+        if (mode === 'mobile' && i === 16) {
+          mobileGap = { from: Date.now() }
+          await new Promise(resolve => setTimeout(resolve, 1500))
+          mobileGap.to = Date.now()
+        }
         if (response.destroyed) return
         emit('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json } })
         await new Promise(resolve => setTimeout(resolve, 260))
@@ -194,19 +201,28 @@ test('installed receive-rate indicator during model tool arguments in real DSH',
       assert.ok(trace[0].time - firstFragments.get(mode + '-rate.txt') >= 980, 'Initial one second is hidden')
       assert.equal(trace[0].value, '↓ 0 B/s')
       assert.ok(trace.length > 5, 'The displayed rate traverses intermediate values')
-      const sustained = trace.filter(entry => entry.time - trace[0].time > 800).map(({ value }) =>
-        Number(value.match(/([\d.]+) /)[1]) * (value.includes('KB/s') ? 1000 : 1))
+      const bytesPerSecond = value => Number(value.match(/([\d.]+) /)[1]) * (value.includes('KB/s') ? 1000 : 1)
+      const values = trace.map(entry => bytesPerSecond(entry.value))
+      assert.ok(values.every((rate, i) => i === 0 || rate >= values[i - 1]),
+        'The readout never falls during slowdown, pause, or settlement: ' + values.join(','))
+      if (mode === 'mobile') {
+        assert.ok(mobileGap.to - mobileGap.from >= 1450)
+        assert.ok(trace.every(entry => entry.time <= mobileGap.from + 1000 || entry.time >= mobileGap.to),
+          'Once the last measured sample has animated in, no new values appear during the pause')
+      }
+      const sustained = trace.filter(entry => entry.time - trace[0].time > 800).map(entry => bytesPerSecond(entry.value))
       const expectedRate = Buffer.byteLength('中文输入 '.repeat(256)) / .26
       assert.ok(sustained.length > 0 && sustained.every(rate => rate > expectedRate * .75 && rate < expectedRate * 1.25),
         'A constant known UTF-8 payload is measured without sliding-window spikes or drops: ' + sustained.join(','))
 
-      assert.equal((await readFile(join(workspace, mode + '-rate.txt'), 'utf8')).length, '中文输入 '.length * 256 * 15)
+      assert.equal((await readFile(join(workspace, mode + '-rate.txt'), 'utf8')).length, '中文输入 '.length * 256 * 15 + (mode === 'mobile' ? 6 * 64 : 0))
       const openProcess = page.locator('[data-turn-process][aria-expanded="false"]').last()
       if (await openProcess.count()) await openProcess.click()
       const saved = page.locator('[data-dsh-general-tool-rate="settled"]')
       await saved.waitFor({ state: 'attached' })
       assert.equal(await saved.count(), 1, 'The rate stays with its original tool after completion')
       assert.equal(await saved.evaluate(node => getComputedStyle(node).animationName), 'none')
+      assert.equal(bytesPerSecond(await saved.textContent()), values.at(-1), 'The displayed value is preserved exactly')
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({ state: 'attached' })
       if (await openProcess.count()) await openProcess.click()
