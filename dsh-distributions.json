@@ -95,6 +95,11 @@
       "version": "0.1.0-dev.19",
       "source": "df6f29415d4cb155bbd5b176f2a050921d28746a",
       "commit": "6a4b68707b6c673bc6b3125c22555ba3c158871a"
+    },
+    {
+      "version": "0.1.0-dev.20",
+      "source": "ca33d9c56d33f826bbf3a09032a7032178692005",
+      "commit": "eeedcf0caf1e114d00cd5e47df6e42f67382150e"
     }
   ]
 }
