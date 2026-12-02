@@ -39,7 +39,7 @@ test('DeepSeek V4 and V4.1 match the native reference for Unicode, code and pros
   assert.ok(generic.counts.text>1)
 })
 
-test('The host counts across stream fragments, isolates attempts, and ignores tool JSON',async()=>{
+test('The host counts across stream fragments, isolates attempts, and counts tool names and JSON separately',async()=>{
   const hooks=new Map()
   const counter=mountTokenCounter({on(name,fn){hooks.set(name,fn);return()=>hooks.delete(name)}})
   const agent={session:{id:'owned'}}
@@ -59,18 +59,22 @@ test('The host counts across stream fragments, isolates attempts, and ignores to
     for(const text of corpus[0]) emit({type:'chunk',attemptId:1,chunk:{type:'reasoning-delta',index:0,text}})
     await waiter(()=>get()?.reasoning===expected[0])
     assert.equal(get().finished,false)
-    emit({type:'chunk',attemptId:1,chunk:{type:'tool-call-delta',index:1,argumentsDelta:'do not count this'}})
+    const args='{"n":123,"文":"思考"}'
+    for(const [offset,part] of [...args].entries()) emit({type:'chunk',attemptId:1,chunk:{
+      type:'tool-call-delta',index:1,id:'raw-tool',name:offset===0?'run_code':undefined,argumentsDelta:part,
+    }})
+    emit({type:'chunk',attemptId:1,chunk:{type:'block-end',index:1,block:{type:'tool-call',id:'raw-tool',name:'run_code',arguments:args}}})
     for(const text of corpus[1].split('')) emit({type:'chunk',attemptId:1,chunk:{type:'text-delta',index:2,text}})
     emit({type:'chunk',attemptId:1,chunk:{type:'block-end',index:2,block:{type:'text',text:corpus[1]}}})
     emit({type:'end',attemptId:1})
     await waiter(()=>get()?.finished)
-    assert.deepEqual(get(),{attempt:1,reasoning:expected[0],text:expected[1],profile:'deepseek-v4',finished:true})
+    assert.deepEqual(get(),{attempt:1,reasoning:expected[0],text:expected[1],tools:[{call:'raw-tool',count:11}],profile:'deepseek-v4',finished:true})
     emit({type:'start',attemptId:2,turn:1,step:2})
     emit({type:'chunk',attemptId:1,chunk:{type:'text-delta',index:4,text:'stale'}})
     emit({type:'chunk',attemptId:2,chunk:{type:'block-end',index:0,block:{type:'text',text:corpus[2]}}})
     emit({type:'end',attemptId:2})
     await waiter(()=>get()?.finished)
-    assert.deepEqual(get(),{attempt:2,reasoning:0,text:expected[2],profile:'deepseek-v4',finished:true})
+    assert.deepEqual(get(),{attempt:2,reasoning:0,text:expected[2],tools:[],profile:'deepseek-v4',finished:true})
     assert.equal(counter.get('other',1,2),undefined)
   } finally {counter.dispose()}
 })
