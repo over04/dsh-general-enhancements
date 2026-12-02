@@ -1,39 +1,49 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
-import { wireMeter } from '../lib/model-wire.js'
+import { gzipSync } from 'node:zlib'
+import { mountModelWire } from '../lib/model-wire.js'
 
-const event = data => 'data: ' + JSON.stringify(data) + '\r\n\r\n'
-test('Counts only exact tool intervals across real HTTP response packet boundaries', async () => {
-  const start = event({ type: 'response.output_item.added', output_index: 2,
-    item: { type: 'function_call', call_id: 'call_1', id: 'fc_1', name: 'edit' } })
-  const delta = event({ type: 'response.function_call_arguments.delta', output_index: 2,
-    delta: '{"new_string":"中文字符"}' })
-  const ping = ': keepalive\r\n\r\n'
-  const end = event({ type: 'response.function_call_arguments.done', output_index: 2 })
-  const before = event({ type: 'response.created' })
-  const after = event({ type: 'response.output_item.done', output_index: 2 }) + event({ type: 'response.completed' })
-  const expected = [start, delta, ping, end].reduce((n, s) => n + Buffer.byteLength(s), 0)
-  const wire = Buffer.from(before + start + delta + ping + end + after)
-  const observations = []
-  const dispose = wireMeter((session, id, measurement) => observations.push({session, id, ...measurement}))
-  const server = createServer(async (_, res) => {
-    res.writeHead(200, { 'content-type': 'text/event-stream' })
-    for (let i = 0; i < wire.length; i += 7) {
-      res.write(wire.subarray(i, i + 7))
+const raw = Buffer.from('data: {"text":"' + '中文'.repeat(500) + '"}\n\n')
+const packed = gzipSync(raw)
+
+test('Counts complete compressed and plain inference responses for separate sessions', async () => {
+  let route
+  const events = new Map()
+  const dispose = mountModelWire({
+    on(name, fn) { events.set(name, fn); return () => events.delete(name) },
+    connection: {fetch: { register(value) { route = value; return () => {} } }},
+  })
+  const server = createServer(async (req, res) => {
+    const gzip = req.url?.includes('compressed')
+    const body = gzip ? packed : raw
+    res.writeHead(200, { 'content-type': 'text/event-stream', ...(gzip ? {'content-encoding':'gzip'} : {}) })
+    for (let i = 0; i < body.length; i += 113) {
+      res.write(body.subarray(i, i + 113))
       await new Promise(resolve => setTimeout(resolve, 1))
     }
     res.end()
   })
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const response = await fetch('http://127.0.0.1:' + server.address().port + '/v1/responses', { method: 'POST' })
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), wire, 'The observer does not consume or alter the response')
-    assert.equal(observations[0].bytes, Buffer.byteLength(start))
-    assert.equal(observations.at(-1).id, 'call_1|fc_1')
-    assert.equal(observations.at(-1).ended, true)
-    assert.equal(observations.at(-1).bytes, expected)
-    assert.equal(observations.length, 4)
+    const baseURL = 'http://127.0.0.1:' + server.address().port
+    await Promise.all(['native', 'responses'].map(async session => {
+      const agent = {session:{id:session}}
+      events.get('agent/assistant-stream')({agent, frame:{type:'start',turn:1,step:2,attemptId:session}})
+      if (session === 'responses') events.get('llm-pi-ai/request-headers')({sessionId:session,baseURL}, new Headers(), () => {})
+      const response = await fetch(baseURL + (session === 'native' ? '/v1/messages' : '/v1/responses?compressed=1'), {
+        method:'POST', headers: session === 'native' ? {'x-deepseek-harness-session-id':session} : {},
+      })
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), raw, 'The meter does not alter the model response')
+    }))
+    const reading = session => route.fetch(new Request('http://localhost'+route.path+'?session='+session+'&turn=1&step=2')).then(r => r.json())
+    const [native] = await reading('native')
+    const [responses] = await reading('responses')
+    assert.equal(native.bytes, raw.byteLength)
+    assert.equal(responses.bytes, packed.byteLength)
+    assert.equal(native.ended, true)
+    assert.equal(responses.ended, true)
+    assert.deepEqual(await reading('other'), [])
   } finally {
     dispose()
     server.closeAllConnections()
