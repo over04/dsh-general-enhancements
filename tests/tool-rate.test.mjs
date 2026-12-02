@@ -220,6 +220,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         const shortTotal = page.locator('[data-chat-flow-kind="assistant-step"] [data-dsh-general-request-bytes="settled"]')
         await shortTotal.waitFor({state:'attached'})
         assert.equal(await shortTotal.count(), 1, 'A short text-only response still has its own readout')
+        assert.ok(await shortTotal.evaluate(node => node.parentElement.parentElement.firstElementChild === node.parentElement && getComputedStyle(node.parentElement).justifyContent === 'flex-end'),
+          'The request reading appears above prose, not below it')
         assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
         await page.close()
         continue
@@ -298,6 +300,16 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         await answer.waitFor({state: 'attached'})
         assert.equal(await thinking.textContent(), '≈1.0K')
         assert.equal(await answer.textContent(), '≈7')
+        const thinkingHeader = thinking.locator('..')
+        const responseHeader = answer.locator('..')
+        const request = (await thinkingHeader.isVisible() ? thinkingHeader : responseHeader)
+          .locator('[data-dsh-general-request-bytes]')
+        await request.waitFor({state:'attached'})
+        assert.ok(await request.evaluate(node => {
+          const header = node.parentElement.getBoundingClientRect()
+          const number = node.getBoundingClientRect()
+          return Math.abs(header.right - number.right) <= 2 && getComputedStyle(node).textAlign === 'end'
+        }), 'The visible response counter is aligned to the right edge at phone width')
       }
       const tail = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
       if (mode === 'desktop') assert.ok(tail.some(({value}) => value.endsWith(' B')) && tail.some(({value}) => value.endsWith(' KB')),
