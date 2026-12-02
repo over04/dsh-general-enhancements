@@ -1,0 +1,48 @@
+name: Publish DSH distribution
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsh-dist-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Test distribution publisher
+        run: node --test scripts/publish-dsh.test.mjs
+      - name: Publish pending distributions
+        id: publish
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { publish } from './scripts/publish-dsh.mjs';
+          const published = publish();
+          appendFileSync(process.env.GITHUB_OUTPUT, 'changed=' + (published.length > 0) + '\n');
+          JS
+      - name: Trigger index sync
+        if: steps.publish.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.run_attempt > 1
+        env:
+          INDEX_SYNC_TOKEN: ${{ secrets.DSH_INDEX_SYNC_TOKEN }}
+        run: |
+          if [ -z "$INDEX_SYNC_TOKEN" ]; then
+            echo "::warning::DSH_INDEX_SYNC_TOKEN is not configured; scheduled index sync still runs."
+            exit 0
+          fi
+          curl --silent --show-error --fail-with-body --retry 3 --max-time 20 \
+            --header "Authorization: Bearer $INDEX_SYNC_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'Content-Type: application/json' \
+            --data '{"ref":"main"}' \
+            https://api.github.com/repos/over04/plugin-index/actions/workflows/sync.yml/dispatches

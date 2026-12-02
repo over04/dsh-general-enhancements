@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { publish } from './publish-dsh.mjs'
+
+test('only publishes runtime changes, catches up pending snapshots, advances stable and resets preview, and leaves source alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-dist-test-'))
+  const source = join(root, 'source')
+  const remote = join(root, 'remote')
+  mkdirSync(source)
+  mkdirSync(remote)
+  const git = (cwd, ...args) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+  const write = (path, text) => writeFileSync(join(source, path), text)
+  const commit = message => {
+    git(source, 'add', '-A')
+    git(source, 'commit', '-m', message)
+    return git(source, 'rev-parse', 'HEAD')
+  }
+  function check(row, version, parent) {
+    const catalog = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    const tag = catalog.releases.find(row => row.version === version).commit
+    assert.equal(tag, row.releaseCommit)
+    git(remote, 'merge-base', '--is-ancestor', tag, 'refs/heads/dist')
+    assert.equal(git(remote, 'cat-file', '-t', tag), 'commit')
+    assert.equal(git(remote, 'rev-parse', tag + '^'), parent)
+    assert.equal(JSON.parse(git(remote, 'show', tag + ':package.json')).version, version)
+    const lock = JSON.parse(git(remote, 'show', tag + ':package-lock.json'))
+    assert.equal(lock.version, version)
+    assert.equal(lock.packages[''].version, version)
+    assert.equal(git(remote, 'diff', '--name-only', parent, row.releaseCommit), 'package-lock.json\npackage.json')
+  }
+  try {
+    git(remote, 'init', '--bare')
+    git(source, 'init', '-b', 'main')
+    git(source, 'config', 'user.name', 'Test')
+    git(source, 'config', 'user.email', 'test@example.invalid')
+    git(source, 'remote', 'add', 'origin', remote)
+    write('README.md', '# DSH\n')
+    const boot = commit('workflow setup only')
+    git(source, 'push', 'origin', 'main')
+    git(source, 'checkout', '-b', 'dev')
+    mkdirSync(join(source, 'lib'))
+    write('lib/index.js', 'export default {}\n')
+    write('lib/client.js', '// baseline\n')
+    write('cordis.patch.yml', 'patch: true\n')
+    write('package.json', JSON.stringify({ name: 'dsh-mobile-enhancements', version: '0.1.0' }, null, 2) + '\n')
+    write('package-lock.json', JSON.stringify({ name: 'dsh-mobile-enhancements', version: '0.1.0', packages: { '': { version: '0.1.0' } } }, null, 2) + '\n')
+    const devBase = commit('old dev snapshot')
+    git(source, 'push', 'origin', 'dev')
+    const run = () => publish({ cwd: source, devBase, log() {} })
+    assert.deepEqual(run(), [], 'setup alone must not publish')
+    write('README.md', '# DSH docs only\n')
+    commit('only update README on dev')
+    mkdirSync(join(source, 'tests'))
+    write('tests/example.test.js', '// tests only\n')
+    commit('only update tests on dev')
+    write('WORKFLOW-NOTES.md', 'automation maintenance\n')
+    commit('only update automation notes on dev')
+    git(source, 'push', 'origin', 'dev')
+    assert.deepEqual(run(), [], 'docs, tests and automation notes do not emit a preview')
+    write('lib/client.js', '// preview first\n')
+    write('README.md', '# DSH feature\n')
+    const first = commit('first preview includes docs')
+    write('tests/example.test.js', '// regressions only\n')
+    commit('tests between two runtime changes')
+    write('lib/client.js', '// preview second\n')
+    const second = commit('second preview')
+    git(source, 'push', 'origin', 'dev')
+    const previews = run()
+    assert.equal(previews.length, 2)
+    check(previews[0], '0.1.1-dev.1', first)
+    check(previews[1], '0.1.1-dev.2', second)
+    assert.deepEqual(run(), [])
+    assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), boot)
+
+    git(source, 'checkout', 'main')
+    git(source, 'merge', '--no-ff', 'dev', '-m', 'merge feature')
+    const firstStable = git(source, 'rev-parse', 'HEAD')
+    git(source, 'push', 'origin', 'main')
+    const stable = run()
+    assert.equal(stable.length, 1)
+    check(stable[0], '0.1.1', firstStable)
+    write('README.md', '# Documentation only\n')
+    commit('docs only')
+    git(source, 'push', 'origin', 'main')
+    assert.deepEqual(run(), [], 'README only does not consume the next stable version')
+
+    git(source, 'checkout', 'dev')
+    write('tests/example.test.js', '// still only tests\n')
+    commit('test after a stable release')
+    git(source, 'push', 'origin', 'dev')
+    assert.deepEqual(run(), [], 'docs/tests after stable must not consume dev.1 of the next cycle')
+    write('lib/client.js', '// next feature\n')
+    const next = commit('preview after stable')
+    git(source, 'push', 'origin', 'dev')
+    const afterStable = run()
+    assert.equal(afterStable.length, 1)
+    check(afterStable[0], '0.1.2-dev.1', next)
+    git(source, 'checkout', 'main')
+    git(source, 'merge', '--no-ff', 'dev', '-m', 'merge next feature')
+    const secondStable = git(source, 'rev-parse', 'HEAD')
+    git(source, 'push', 'origin', 'main')
+    check(run()[0], '0.1.2', secondStable)
+    assert.deepEqual(run(), [])
+    for (const ref of ['refs/heads/main', 'refs/heads/dev']) {
+      assert.equal(JSON.parse(git(remote, 'show', ref + ':package.json')).version, '0.1.0')
+    }
+    assert.equal(git(remote, 'tag', '--list'), '', 'no tags required for new distributions')
+    const migrated = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    git(remote, 'update-ref', '-d', 'refs/heads/dist')
+    git(source, 'update-ref', '-d', 'refs/remotes/origin/dist')
+    for (const row of migrated.releases) git(remote, 'tag', 'dsh-dist/v' + row.version, row.commit)
+    assert.deepEqual(run(), [], 'import retains existing versions without publishing twice')
+    const imported = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    assert.deepEqual(Object.fromEntries(imported.releases.map(v => [v.version,v.commit])),
+      Object.fromEntries(migrated.releases.map(v => [v.version,v.commit])))
+    for (const row of migrated.releases) {
+      git(remote, 'update-ref', '-d', 'refs/tags/dsh-dist/v' + row.version)
+      git(remote, 'merge-base', '--is-ancestor', row.commit, 'refs/heads/dist')
+    }
+    assert.deepEqual(run(), [], 'everything still reconciles when the old tags are gone')
+    assert.equal(git(source, 'status', '--short'), '')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
