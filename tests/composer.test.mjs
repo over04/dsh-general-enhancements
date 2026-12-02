@@ -107,12 +107,26 @@ try {
     assert.equal(await originalSend.isVisible(), false, 'The native Send is outside the popup workflow')
     assert.equal(await toggle.isVisible(), false)
     assert.equal(await editable.evaluate(node => document.activeElement === node), true)
+    const assertFooter = async () => {
+      const panel = await card.boundingBox(), control = await save.boundingBox()
+      const body = await card.locator('[data-input-scroll]').boundingBox()
+      assert.ok(Math.abs(panel.y + panel.height - control.y - control.height - 13) <= 2, 'Save stays at the panel bottom')
+      assert.ok(body.y + body.height <= control.y, 'The scrolling editor stays above Save')
+    }
+    await assertFooter()
     if (mode === 'mobile') {
       await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 280, offsetLeft: 0, offsetTop: 57 }))
       const panel = await card.boundingBox()
       assert.ok(panel.y >= 57 && panel.y + panel.height <= 337, 'Popup stays in unobscured visual viewport')
       assert.ok(panel.x >= 0 && panel.x + panel.width <= 390, 'Popup fits narrow phone')
       assert.ok(await textHeight() >= 110, 'The keyboard leaves usable draft height')
+      await assertFooter()
+      await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 700, offsetLeft: 0, offsetTop: 0 }))
+      await assertFooter()
+      const restored = await card.boundingBox()
+      assert.ok(restored.height > panel.height && restored.height < 520, 'The popup returns to a compact centered size after hiding the keyboard')
+      await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 280, offsetLeft: 0, offsetTop: 57 }))
+      await assertFooter()
     }
     await editable.focus()
     await page.keyboard.press('End')
@@ -132,6 +146,11 @@ try {
       node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
     })
     assert.match(await editable.innerText(), /^first\nsecond\nthird\s*$/, 'IME confirmation does not add a paragraph')
+    if (mode === 'mobile') await page.evaluate(() => {
+      window.addEventListener('click', event => {
+        if (event.target.closest('[data-dsh-general-composer-save]')) event.stopImmediatePropagation()
+      }, { capture: true, once: true })
+    })
     await (mode === 'mobile' ? save.tap() : save.click())
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
     assert.equal(await originalSend.isVisible(), true, 'Original Send is available once the popup closes')
