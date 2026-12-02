@@ -184,9 +184,23 @@ try {
     const menu = card.locator('[data-trigger-menu]:visible')
     await page.keyboard.insertText('/')
     await menu.getByRole('option').first().waitFor()
-    const commandBox = await menu.boundingBox(), popupBox = await card.boundingBox()
-    assert.ok(commandBox.y >= popupBox.y && commandBox.y + commandBox.height < popupBox.y + popupBox.height,
-      'Native slash suggestions are inside the popup')
+    async function assertSuggestionsDoNotCoverEditor() {
+      const optionsBox = await menu.boundingBox()
+      const inputBox = await card.locator('[data-input-scroll]').boundingBox()
+      const saveBox = await save.boundingBox()
+      assert.ok(inputBox.height >= 55, 'The editor keeps usable height with the keyboard and candidates')
+      assert.ok(optionsBox.y >= inputBox.y + inputBox.height - 1, 'Options do not cover the editor')
+      assert.ok(optionsBox.y + optionsBox.height <= saveBox.y + 1, 'Options do not cover Save')
+      assert.equal(await editable.evaluate(node => {
+        const box = node.getBoundingClientRect()
+        return node.contains(document.elementFromPoint(box.left + 24, box.top + 10))
+      }), true, 'The editor remains directly tappable with options open')
+    }
+    await assertSuggestionsDoNotCoverEditor()
+    await page.keyboard.insertText('go')
+    await menu.getByRole('option', { name: /goal/i }).first().waitFor()
+    assert.match(await editable.innerText(), /\/go/)
+    await assertSuggestionsDoNotCoverEditor()
     await page.keyboard.press('Escape')
     await menu.waitFor({ state: 'hidden' })
     assert.equal(await card.getAttribute('role'), 'dialog', 'Escape closes suggestions before closing the editor')
@@ -194,6 +208,7 @@ try {
     await page.keyboard.insertText('@example')
     const file = menu.getByRole('option', { name: /example\.txt/ })
     await file.waitFor()
+    await assertSuggestionsDoNotCoverEditor()
     if (mode === 'mobile') {
       await file.tap()
     } else {

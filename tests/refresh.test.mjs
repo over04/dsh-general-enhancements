@@ -74,21 +74,25 @@ try {
     if (await onboarding.isVisible()) await click(onboarding)
     await editor.waitFor()
     const reload = page.getByRole('button', { name: 'Refresh page', exact: true })
-    const switcher = page.locator(':is([data-sidebar-toggle], [data-sidebar-opener]):visible')
+    const marker = page.locator('[data-dsh-general-page-refresh]')
+    const toggle = page.locator('[data-sidebar-toggle]:not([inert] *):visible')
+    const opener = page.locator('[data-sidebar-opener]:not([inert] *):visible')
+    async function setSidebar(open) {
+      await opener.or(toggle).first().waitFor()
+      const expanded = await toggle.count() > 0 && await toggle.first().evaluate(node => !node.closest('[data-sidebar-collapsed]'))
+      if (expanded !== open) await click((open ? opener.or(toggle) : toggle).first())
+      if (open) await locate()
+      else {
+        await marker.waitFor({ state: 'detached' })
+        assert.equal(await reload.count(), 0, 'No refresh icon in the main header or collapsed rail')
+      }
+    }
     async function locate() {
       await reload.waitFor()
       assert.equal(await page.locator('[data-dsh-general-page-refresh]').count(), 1, 'Exactly one refresh control')
-      const pos = await reload.evaluate(node => {
-        const toBox = el => el?.getBoundingClientRect()
-        const b = toBox(node)
-        const usable = node => !node.closest('[hidden], [inert], [aria-hidden="true"]') && node.getClientRects().length
-        const controls = Array.from(document.querySelectorAll('[data-sidebar-opener], [data-sidebar-toggle]')).filter(usable)
-        const s = toBox(controls.find(control => node.parentElement === control.parentElement) ?? controls[0])
-        return { x: b.x, w: b.width, y: b.y, gap: s ? Math.max(s.left - b.right, b.left - s.right, 0) : null,
-          dy: s ? Math.abs(s.top + s.height / 2 - b.top - b.height / 2) : null }
-      })
-      assert.ok(pos.y >= 0 && pos.y < 70 && pos.x >= 0 && pos.x + pos.w < 300)
-      assert.ok(pos.gap !== null && pos.gap <= 20 && pos.dy <= 8, 'Refresh is next to the visible sidebar toggle: ' + JSON.stringify(pos))
+      const adjacent = await reload.evaluate(node => node.nextElementSibling?.matches('[data-sidebar-toggle]') &&
+        !node.closest('[data-sidebar-collapsed], [data-shell-leading], [data-conversation-header-leading]'))
+      assert.ok(adjacent, 'Refresh stays directly beside the collapse button inside the expanded sidebar')
     }
     async function refreshAndStay() {
       const before = page.url()
@@ -98,32 +102,27 @@ try {
       assert.equal((await request).url().split('#')[0], before.split('#')[0], 'Only current page navigates')
       await committed
       await page.waitForLoadState('domcontentloaded')
-      await locate()
+      await editor.waitFor()
     }
-    await locate()
+    await setSidebar(false)
+    await setSidebar(true)
     await refreshAndStay() // fresh home before opening a conversation
-    const nativeSwitch = switcher.first()
-    await click(nativeSwitch)
-    await page.waitForTimeout(400) // DSH animates its drawer and desktop rail.
-    await locate()
-    await refreshAndStay()
-    if (mobile) {
-      const drawerToggle = page.locator('[data-sidebar-toggle]:visible')
-      if (await drawerToggle.isVisible()) await click(drawerToggle)
-    }
+    await setSidebar(false)
     await editor.fill('Refresh fixture starts a conversation')
     await editor.press('Enter')
     await page.locator('[data-conversation-scroll]').getByText('Refresh fixture starts a conversation', { exact: true }).waitFor()
-    await locate()
+    await setSidebar(false)
     await editor.fill('saved draft survives the native reload')
     await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith('dsh.conversation.') &&
       localStorage.getItem(key)?.includes('saved draft survives the native reload')))
+    await setSidebar(true)
     await refreshAndStay()
+    await setSidebar(false)
     await page.locator('[data-conversation-scroll]').getByText('Refresh fixture starts a conversation', { exact: true }).waitFor()
     assert.equal(await editor.innerText(), 'saved draft survives the native reload')
     await page.close()
   }
-  console.log('PASS: global refresh on home, open/closed sidebar and conversation in desktop/mobile WebKit')
+  console.log('PASS: refresh only in expanded sidebar on home and in conversation, desktop/mobile WebKit')
 } finally {
   await browser?.close()
   if (server?.exitCode == null) {
