@@ -21,6 +21,7 @@ jobs:
     with:
       channel: dev
       runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
+      test: 'npm run check:build'
     secrets: inherit
 
   release:
@@ -29,4 +30,5 @@ jobs:
     with:
       channel: ${{ inputs.channel }}
       runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
+      test: 'npm run check:build'
     secrets: inherit
