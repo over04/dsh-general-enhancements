@@ -110,6 +110,11 @@
       "version": "0.1.0-dev.22",
       "source": "20f352c499397ef6ed79f9d2075c1a29dc3d140e",
       "commit": "80cd31aea6b791be5c013d54e73f9f82a3313eca"
+    },
+    {
+      "version": "0.1.0-dev.23",
+      "source": "701bdc6a2f99ec77bcb39f5a369c9f7d80e65a46",
+      "commit": "4278cfeacc5ddb8c9965e5ade19d55ed939fd3f7"
     }
   ]
 }
