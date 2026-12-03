@@ -125,6 +125,11 @@
       "version": "0.1.0-dev.25",
       "source": "6077e3b6ae8ab6175049d1d93f8e8184c096cd94",
       "commit": "bdbfc74c627327b1fcd7df1d85facfd4b0418740"
+    },
+    {
+      "version": "0.1.0-dev.26",
+      "source": "7dd0721ffec3cd1a9b1a88749953c7ffa305b2b6",
+      "commit": "e2db369403b0bcaf95b1f17883fcadd5b95eb8bc"
     }
   ]
 }
