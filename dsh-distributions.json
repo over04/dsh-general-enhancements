@@ -120,6 +120,11 @@
       "version": "0.1.0-dev.24",
       "source": "aaf4315e7f7c349c79f67cf77b99681687378383",
       "commit": "dfff231a0bf3eb723a407b91051ce506ac382dfa"
+    },
+    {
+      "version": "0.1.0-dev.25",
+      "source": "6077e3b6ae8ab6175049d1d93f8e8184c096cd94",
+      "commit": "bdbfc74c627327b1fcd7df1d85facfd4b0418740"
     }
   ]
 }
