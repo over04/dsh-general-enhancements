@@ -2,60 +2,31 @@ name: Publish DSH distribution
 
 on:
   push:
-    branches: [main, dev]
+    branches: [dev]
   workflow_dispatch:
     inputs:
-      publish_stable:
-        description: 'Approve publishing the current main commit as a stable release'
-        type: boolean
-        default: false
+      channel:
+        description: '发布通道'
+        type: choice
+        options: [alpha, rc, stable]
+        default: alpha
 
 permissions:
   contents: write
 
-concurrency:
-  group: dsh-dist-publisher
-  cancel-in-progress: false
-
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          cache: npm
-      - name: Verify TypeScript and generated distribution
-        run: npm ci && npm run check:build
-      - name: Test distribution publisher
-        run: node --test scripts/publish-dsh.test.mjs
-      - name: Publish pending distributions
-        id: publish
-        env:
-          DSH_ALLOW_STABLE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
-        run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync } from 'node:fs';
-          import { publish } from './scripts/publish-dsh.mjs';
-          const published = publish({ allowStable: process.env.DSH_ALLOW_STABLE === 'true', approvedSource: process.env.GITHUB_SHA });
-          appendFileSync(process.env.GITHUB_OUTPUT, 'changed=' + (published.length > 0) + '\n');
-          JS
-      - name: Trigger index sync
-        if: steps.publish.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.run_attempt > 1
-        env:
-          INDEX_SYNC_TOKEN: ${{ secrets.DSH_INDEX_SYNC_TOKEN }}
-        run: |
-          if [ -z "$INDEX_SYNC_TOKEN" ]; then
-            echo "::warning::DSH_INDEX_SYNC_TOKEN is not configured; scheduled index sync still runs."
-            exit 0
-          fi
-          curl --silent --show-error --fail-with-body --retry 3 --max-time 20 \
-            --header "Authorization: Bearer $INDEX_SYNC_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            --header 'Content-Type: application/json' \
-            --data '{"ref":"main"}' \
-            https://api.github.com/repos/over04/plugin-index/actions/workflows/sync.yml/dispatches
+  dev:
+    if: github.event_name == 'push'
+    uses: over04/plugin-index/.github/workflows/publish.yml@main
+    with:
+      channel: dev
+      runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
+    secrets: inherit
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: over04/plugin-index/.github/workflows/publish.yml@main
+    with:
+      channel: ${{ inputs.channel }}
+      runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
+    secrets: inherit
