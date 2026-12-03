@@ -11,11 +11,11 @@ interface Meter {
   turn: number
   step: number
   allow: boolean
-  toolIds: Set<string>
+  toolId?: string
   readings: Map<number, Reading>
   controller?: AbortController
   timer?: number
-  early?: HTMLDivElement
+  paused?: boolean
   nativeEnded?: number
   stopped?: boolean
   finalProbe?: boolean
@@ -69,6 +69,9 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   const outputBySession = new Map<string, Map<string, OutputCounts>>()
   const callSelector = '[data-chat-call-id]'
   const chatSelector = '[data-conversation-content][data-conversation-session]'
+  const thinkHeader = '[data-variant="think"] [data-disclosure-header]'
+  const metaSelector = '[data-dsh-general-request-meta]'
+  const byteSelector = '[' + marker + ']'
   const records = new Map<string, SessionRecord>()
   const metersBySession = new Map<string, Map<string, Meter>>()
   const style = document.createElement('style')
@@ -80,11 +83,10 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       color: var(--dsw-alias-label-secondary, #707770); pointer-events: none;
     }
     [${marker}] { order: 1; inline-size: 11ch; max-inline-size: 38%; overflow: hidden; text-overflow: ellipsis; }
-    [data-dsh-general-request-meta], [data-dsh-general-request-early] {
-      display: flex; justify-content: flex-end; align-items: center; gap: 8px;
+    ${metaSelector} {
+      display: flex; justify-content: flex-end; align-items: center; gap: 6px;
       margin: 0 0 4px;
     }
-    [data-dsh-general-request-meta] { gap: 6px; }
     [data-dsh-general-request-meta] > [${marker}] { inline-size: auto; }
     [data-disclosure-header]:has(> [${marker}], > [${tokenMarker}="reasoning"]) > [data-disclosure-row] {
       flex: 1 1 0; min-inline-size: 0;
@@ -107,8 +109,13 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   document.head.append(style)
   let animation: number | null = null
   let dead = false
-  const visible = (node: Element) => node.getClientRects().length > 0 &&
-    !node.closest('[hidden], [inert], [aria-hidden="true"]')
+  let mountedLabels = new Set<Element>()
+  const visible = (node: Element) => !node.closest(
+    '[hidden], [inert], [aria-hidden="true"], [data-turn-process-hidden="true"], ' +
+    '[data-turn-process-inline="true"], [data-chat-motion="collapse"]',
+  ) && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+  const inTranscript = (node: Element, chat: Element) => node.closest(chatSelector) === chat &&
+    !node.closest('[data-chat-turn-spacer], [data-turn-tail], [data-chat-flow-kind="turn-tail"], [data-composer-seat]')
   const format = (bytes: number) => bytes < 1000 ? Math.floor(bytes) + ' B' : (Math.floor(bytes / 100) / 10).toFixed(1) + ' KB'
 
   const stepKey = (turn: number, step: number) => '14:assistant-step' + turn + ':' + step
@@ -120,26 +127,47 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     meter.timer = undefined
   }
 
-  function clearActive(record: SessionRecord) {
+  function pausePolling(record: SessionRecord) {
     for (const meter of record.meters.values()) {
+      if (meter.controller) meter.paused = true
       halt(meter)
-      meter.early?.remove()
-      meter.early = undefined
     }
+  }
+
+  function startPolling(record: SessionRecord, meter: Meter) {
+    if (meter.controller) return
+    meter.paused = false
+    meter.controller = new AbortController()
+    void poll(record, meter, meter.controller)
+  }
+
+  function pruneReadings(desired: Set<Element>) {
+    // Also release labels in native subtrees that were removed wholesale.
+    for (const label of mountedLabels) if (!desired.has(label)) label.remove()
+    mountedLabels = desired
+    for (const label of document.querySelectorAll(byteSelector)) {
+      if (!desired.has(label)) label.remove()
+    }
+    document.querySelectorAll(metaSelector + ':empty').forEach(seat => seat.remove())
   }
 
   function follow(record: SessionRecord, turn: number, step: number) {
     const key = stepKey(turn, step)
     let meter = record.meters.get(key)
     if (!meter) {
-      meter = { key, turn, step, allow: true, toolIds: new Set(), readings: new Map() }
+      meter = { key, turn, step, allow: true, readings: new Map() }
       record.meters.set(key, meter)
     }
-    if (!meter.controller && meter.allow) {
-      meter.controller = new AbortController()
-      poll(record, meter, meter.controller)
-    }
+    if (meter.allow) startPolling(record, meter)
     return meter
+  }
+
+  function rememberTool(record: SessionRecord, {turn, step, callId}: DshToolEventData) {
+    if (typeof turn !== 'number' || typeof step !== 'number' || !callId) return false
+    const meter = record.meters.get(stepKey(turn, step))
+    if (!meter || meter.toolId) return false
+    meter.toolId = callId
+    return true
   }
 
   function tokenFormat(n: number) {
@@ -149,17 +177,30 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     return (Math.floor(n * 10 / scale) / 10).toFixed(1) + (scale === 1000 ? 'K' : 'M')
   }
 
-  function resumeOpenStep(record: SessionRecord) {
-    // A new session's binding can arrive just after the step starts.
-    // Resume only an open step, never a completed request from history.
+  function resumeSteps(record: SessionRecord) {
+    // A binding can arrive after the current step starts. Never start a meter
+    // for a completed step merely because it was loaded from history.
     const entries = record.source.getSnapshot().entries
     for (let i = entries.length - 1; i >= 0; i--) {
       const event = entries[i].event
-      if (event.type === 'step/end' || event.type === 'turn/end') return
+      if (event.type === 'step/end' || event.type === 'turn/end' || event.type === 'assistant/message') break
       if (event.type === 'step/start' && typeof event.data.turn === 'number' && typeof event.data.step === 'number') {
         follow(record, event.data.turn, event.data.step)
-        return
+        break
       }
+    }
+    // A tool-only request may have committed its tool call while we were away.
+    // Recover its exact owner from the step-tagged event, not the rendered order.
+    if ([...record.meters.values()].some(meter => meter.paused && !meter.toolId)) {
+      for (const {event} of entries) if (event.type === 'tool/call') rememberTool(record, event.data)
+    }
+    // A request that we were already measuring can finish while its view is
+    // away. Give only those paused meters a bounded poll for their final bytes.
+    for (const meter of record.meters.values()) {
+      if (!meter.paused) continue
+      meter.nativeEnded ??= performance.now()
+      meter.allow = false
+      startPolling(record, meter)
     }
   }
 
@@ -181,7 +222,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
 
   function consume(record: SessionRecord, change: DshToolSessionSnapshot['change']) {
     if (!change) return
-    if (change.kind === 'replace') { clearActive(record); resumeOpenStep(record); return }
+    if (change.kind === 'replace') { pausePolling(record); resumeSteps(record); schedule(); return }
     if (change.kind === 'settle-assistant') {
       if (document.hidden) return
       const event = change.entry?.event
@@ -198,6 +239,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       const { turn, step } = event.data ?? {}
       if (event.type === 'step/start' && typeof turn === 'number' && typeof step === 'number') follow(record, turn, step)
       if (event.type === 'assistant/message') settleStep(record, turn, step)
+      if (event.type === 'tool/call' && rememberTool(record, event.data)) changed = true
       if (event.type === 'turn/end') {
         for (const meter of record.meters.values()) if (meter.turn === turn) {
           meter.nativeEnded ??= performance.now()
@@ -220,6 +262,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
           meter.retryOf = meter.attempt
           meter.attempt = undefined
           meter.tokenFinished = false
+          meter.toolId = undefined
           meter.allow = true
           meter.nativeEnded = undefined
         }
@@ -230,7 +273,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       const { attemptId, chunk } = event.data
       const meter = follow(record, turn, step)
       meter.attempt = attemptId
-      if (chunk?.type === 'tool-call-delta' && chunk.id) meter.toolIds.add(String(chunk.id))
+      if (chunk?.type === 'tool-call-delta' && chunk.id) meter.toolId ??= String(chunk.id)
       changed = true
     }
     if (changed) schedule()
@@ -302,7 +345,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   }
 
   function metricSeat(node: Element) {
-    let seat = node.querySelector(':scope > [data-dsh-general-request-meta]')
+    let seat = node.querySelector(':scope > ' + metaSelector)
     if (!seat) {
       seat = document.createElement('div')
       seat.setAttribute('data-dsh-general-request-meta', '')
@@ -319,7 +362,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       if (!counts) continue
       const part = node.getAttribute('data-chat-group-part')
       if (counts.reasoning && part !== 'response') {
-        const headers = node.querySelectorAll('[data-variant="think"] [data-disclosure-header]')
+        const headers = node.querySelectorAll(thinkHeader)
         if (headers.length) desired.set(headers[headers.length - 1], ['reasoning', counts.reasoning, counts.profile])
       }
       if (counts.text && part !== 'reasoning') desired.set(metricSeat(node), ['text', counts.text, counts.profile])
@@ -368,14 +411,15 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     if (dead) return
     const views = new Map<string, Element>()
     if (!document.hidden) for (const chat of document.querySelectorAll(chatSelector)) {
-      if (!visible(chat)) continue
+      if (!visible(chat) || chat.matches('[data-content-phase]:not([data-content-phase="active"])')) continue
       const id = chat.getAttribute('data-conversation-session')
-      const source = id && sessions.binding(id)?.eventSource
-      if (!id || !source) continue
+      if (!id || views.has(id)) continue
+      const source = sessions.binding(id)?.eventSource
+      if (!source) continue
       views.set(id, chat)
       if (records.get(id)?.source !== source) {
         const previous = records.get(id)
-        if (previous) { previous.detach(); clearActive(previous) }
+        if (previous) { previous.detach(); pausePolling(previous) }
         let output = outputBySession.get(id)
         if (!output) outputBySession.set(id, output = new Map())
         let meters = metersBySession.get(id)
@@ -383,103 +427,116 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         const record: SessionRecord = {id, source, output, meters, detach: () => unsubscribe()}
         const unsubscribe = source.subscribe(() => consume(record, source.getSnapshot().change))
         records.set(id, record)
-        resumeOpenStep(record)
+        resumeSteps(record)
       }
     }
     let animating = false
+    const desired = new Set<Element>()
     const now = performance.now()
     for (const [id, record] of records) {
       const chat = views.get(id)
       if (!chat) {
         record.detach()
-        clearActive(record)
+        pausePolling(record)
         records.delete(id)
         continue
       }
       if (record.output.size || chat.querySelector('[' + tokenMarker + ']'))
         renderTokens(chat, record.output)
       if (!record.meters.size) continue
-      const anchors = new Map<string | null, Element>()
-      const reasoning = new Map<string | null, Element>()
+      const responses = new Map<string, Element>()
+      const reasoning = new Map<string, Element>()
       for (const node of chat.querySelectorAll(assistantSelector)) {
-        if (node.closest(chatSelector) !== chat || !node.firstElementChild || !visible(node)) continue
+        if (!inTranscript(node, chat) || !visible(node)) continue
         const key = node.getAttribute('data-chat-node-key')
+        if (!key) continue
         const part = node.getAttribute('data-chat-group-part')
-        const think = node.querySelector('[data-variant="think"] [data-disclosure-header]')
-        if (think && visible(think)) reasoning.set(key, think)
-        if (part !== 'reasoning') anchors.set(key, node)
+        if (part !== 'response' && !reasoning.has(key)) {
+          const header = [...node.querySelectorAll(thinkHeader)].find(header =>
+            header.closest(assistantSelector) === node && !header.closest(callSelector) &&
+            inTranscript(header, chat) && visible(header))
+          if (header) reasoning.set(key, header)
+        }
+        // A native step can have an empty shell (e.g. a tool-only response).
+        // The plugin's own meta row must never make that shell an anchor.
+        if (part !== 'reasoning' && !responses.has(key) && node.querySelector(
+          ':scope > :not(' + metaSelector + ', [data-slot="conversation.chat.node"]:empty)',
+        )) responses.set(key, node)
       }
-      const tools = new Map<string | null, Element>()
+      const tools = new Map<string, Element | null>()
       for (const node of chat.querySelectorAll(callSelector)) {
-        if (node.closest(chatSelector) !== chat) continue
-        const header = node.querySelector('[data-disclosure-header]')
-        if (header) tools.set(node.getAttribute('data-chat-call-id'), header)
+        if (!inTranscript(node, chat)) continue
+        const id = node.getAttribute('data-chat-call-id')
+        if (!id) continue
+        // A duplicated call id (even on a folded row) is not a safe anchor.
+        const header = !tools.has(id) && visible(node)
+          ? [...node.querySelectorAll('[data-disclosure-header]')].find(header =>
+            header.closest(callSelector) === node && inTranscript(header, chat) && visible(header))
+          : undefined
+        tools.set(id, header ?? null)
       }
       for (const meter of record.meters.values()) {
-        // Prefer the beginning of the same response even when its prose
-        // appears later as a separate native node.
-        const assistant = reasoning.get(meter.key) ?? anchors.get(meter.key)
-        const tool = Array.from(meter.toolIds, id => tools.get(id)).find(Boolean)
-        const latest = [...meter.readings.values()].at(-1)
-        for (const item of meter.readings.values()) {
-          // Retries can share one native step, but never stack duplicate
-          // readouts under one assistant node or the shared turn footer.
-          if (item !== latest) { item.label?.remove(); continue }
-          let anchor = assistant ?? (item.ended && !meter.stopped ? tool : undefined)
-          if (!anchor && !meter.stopped && meter.nativeEnded === undefined) {
-            const floor: Element | null = chat.querySelector('[data-chat-turn-spacer]')
-            const flow = floor?.parentElement
-            if (flow && floor.closest(chatSelector) === chat) {
-              if (meter.early?.parentNode !== flow) {
-                meter.early = document.createElement('div')
-                meter.early.setAttribute('data-dsh-general-request-early', '')
-                floor.before(meter.early)
-              }
-              anchor = meter.early
-            }
-          }
-          if (!anchor) { item.label?.remove(); continue }
-          item.label ??= makeLabel('live')
-          const state = item.ended || meter.stopped ? 'settled' : 'live'
-          if (item.label.getAttribute(marker) !== state) item.label.setAttribute(marker, state)
-          item.label.setAttribute('data-dsh-general-request-id', String(item.id))
-          const exact = item.total + ' B'
-          if (item.label.title !== exact) item.label.title = exact
-          animating = paint(item, item.label, now) || animating
-          if (anchor.matches(assistantSelector)) anchor = metricSeat(anchor)
-          if (item.label.parentNode !== anchor) anchor.append(item.label)
-        }
-        if (meter.early && !meter.early.childElementCount) { meter.early.remove(); meter.early = undefined }
+        const item = [...meter.readings.values()].at(-1)
+        if (!item) continue
+        // Only mount on this session's exact step or its first tool call.
+        // While neither is present, keep the bytes in memory, not in the flow.
+        const tool = meter.toolId ? tools.get(meter.toolId) : undefined
+        const toolTurn = tool?.closest('[data-chat-turn]')?.getAttribute('data-chat-turn')
+        let anchor = reasoning.get(meter.key) ?? responses.get(meter.key)
+          ?? (toolTurn == null || toolTurn === String(meter.turn) ? tool : undefined)
+        if (!anchor) continue
+        if (anchor.matches(assistantSelector)) anchor = metricSeat(anchor)
+        const label = item.label ??= makeLabel('live')
+        const state = item.ended || meter.stopped || (!meter.controller && meter.nativeEnded !== undefined) ? 'settled' : 'live'
+        if (label.getAttribute(marker) !== state) label.setAttribute(marker, state)
+        if (!label.hasAttribute('data-dsh-general-request-id')) label.setAttribute('data-dsh-general-request-id', String(item.id))
+        const exact = item.total + ' B'
+        if (label.title !== exact) label.title = exact
+        animating = paint(item, label, now) || animating
+        if (label.parentNode !== anchor) anchor.append(label)
+        desired.add(label)
       }
-      for (const seat of chat.querySelectorAll('[data-dsh-general-request-meta]:empty')) seat.remove()
     }
+    pruneReadings(desired)
     if (animating) schedule()
   }
 
   function schedule() {
     if (!dead && animation === null) animation = window.requestAnimationFrame(reconcile)
   }
-  const selector = chatSelector + ', ' + callSelector + ', ' + assistantSelector + ', [data-disclosure-header]'
+  const ownerSelector = assistantSelector + ', ' + callSelector
+  const selector = chatSelector + ', ' + ownerSelector + ', [data-disclosure-header], ' + byteSelector
   const observer = new MutationObserver(changes => {
     if (changes.some(change => change.type === 'attributes' ||
         [...change.addedNodes, ...change.removedNodes].some(node => node instanceof Element &&
-          (node.matches(selector) || node.querySelector(selector))))) schedule()
+          (node.matches(selector) || node.querySelector(selector) ||
+            (change.target instanceof Element && change.target.closest(ownerSelector)))))) schedule()
   })
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ['data-state', 'data-conversation-session', 'data-turn-process-hidden', 'aria-expanded', 'hidden', 'aria-hidden', 'inert'] })
+    attributeFilter: ['data-state', 'data-conversation-session', 'data-content-phase', 'data-chat-node-key',
+      'data-chat-flow-kind', 'data-chat-group-part', 'data-chat-turn', 'data-chat-call-id', 'data-turn-process-hidden',
+      'data-turn-process-inline', 'data-chat-motion', 'data-composer-seat', 'data-turn-tail',
+      'aria-expanded', 'hidden', 'aria-hidden', 'inert'] })
   function visibilityChanged() {
-    if (document.hidden) for (const record of records.values()) clearActive(record)
+    if (document.hidden) {
+      for (const record of records.values()) { record.detach(); pausePolling(record) }
+      records.clear()
+      pruneReadings(new Set())
+    }
     schedule()
   }
   document.addEventListener('visibilitychange', visibilityChanged)
+  window.addEventListener('resize', schedule)
   reconcile()
   return () => {
     dead = true
     observer.disconnect()
     document.removeEventListener('visibilitychange', visibilityChanged)
     if (animation !== null) window.cancelAnimationFrame(animation)
-    for (const record of records.values()) { record.detach(); clearActive(record) }
-    document.querySelectorAll('[' + marker + '], [' + tokenMarker + '], [data-dsh-general-request-early], [data-dsh-general-request-meta]').forEach(label => label.remove())
+    for (const record of records.values()) { record.detach(); pausePolling(record) }
+    window.removeEventListener('resize', schedule)
+    pruneReadings(new Set())
+    document.querySelectorAll('[' + tokenMarker + '], ' + metaSelector).forEach(label => label.remove())
     style.remove()
   }
 }

@@ -13,7 +13,7 @@ const binary = process.env.DSH_BIN ?? 'dsh'
 const tokenOnly = process.env.DSH_TOKEN_ONLY === '1'
 const metricsOnly = process.env.DSH_TEST_METRICS === '1'
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
-test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 150_000 }, async () => {
+test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 240_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
   const home = join(fixture, 'dsh')
   const documents = join(fixture, 'Documents')
@@ -217,6 +217,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
           if(r.tokens?.profile) samples.push(r.tokens)
         }).catch(()=>{})
       })
+      const firstSample = ['plain', 'stop'].includes(mode) ? page.waitForResponse(async reply =>
+        reply.ok() && reply.url().includes('/model-wire') && (await reply.json()).samples?.length > 0) : null
       await editor.press('Enter')
       if(tokenOnly){
         const thinking=page.locator('[data-dsh-general-output-tokens="reasoning"]')
@@ -231,14 +233,16 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         continue
       }
       if (mode === 'plain') {
-        const early = page.locator('[data-dsh-general-request-early] [data-dsh-general-request-bytes]')
-        await early.waitFor()
+        await firstSample
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
         assert.equal(plainSent, true)
-        assert.equal(await early.evaluate(node => getComputedStyle(node).animationName), 'dsh-general-bytes-breathe')
-        assert.equal(plainTextSent, false, 'The readout is visible before any content or tool-call frame')
+        assert.equal(plainTextSent, false, 'The model sent bytes without an assistant or tool frame')
+        assert.equal(await page.locator('[data-dsh-general-request-bytes]').count(), 0,
+          'Bytes without a native owner never create a floating row')
         assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
         releasePlain?.()
         await page.locator('[data-conversation-content]').getByText('Fixture complete for plain.', {exact:true}).last().waitFor({state:'attached'})
+        await page.locator('[data-chat-flow-kind="assistant-step"] [data-dsh-general-request-meta] > [data-dsh-general-request-bytes="settled"]').waitFor()
         assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
         await page.close()
         continue
@@ -279,7 +283,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       if (mode === 'stop') {
         const stop = page.locator('[data-composer-card]').getByRole('button', { name: /stop/i }).first()
         await stop.waitFor()
-        await page.locator('[data-dsh-general-request-bytes="live"]').waitFor()
+        await firstSample
         const assertSeatAtFloor = () => page.waitForFunction(() => {
           const scroller = document.querySelector('[data-conversation-content][data-content-phase="active"] [data-conversation-scroll]')
           const seat = scroller?.querySelector('[data-composer-seat]')
@@ -294,8 +298,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         await stop.tap()
         await page.setViewportSize({ width: 390, height: 664 })
         await stop.waitFor({ state: 'hidden' })
-        await page.locator('[data-dsh-general-request-early]').waitFor({state: 'detached'})
-        assert.equal(await page.locator('[data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
+        assert.equal(await page.locator('[data-dsh-general-request-early], [data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
           'Stopping leaves no orphaned counter in the shared turn footer')
         await assertSeatAtFloor()
         assert.equal(await editor.isVisible(), true)
@@ -307,8 +310,15 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       if (mode === 'mobile') assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), 'none')
       assert.match(await label.innerText(), /^↓ (?:\d+ B|\d+(?:\.\d+) KB)$/)
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({state:'attached'})
-      const openProcess = page.locator('[data-turn-process][aria-expanded="false"]').last()
-      if (await openProcess.count()) await openProcess.click()
+      const openProcess = page.locator('[data-turn-process][aria-expanded="false"]:visible').last()
+      async function revealToolProcess() {
+        if (await openProcess.count()) await openProcess.click()
+        const card = page.locator('[data-chat-call-id="toolu_receive_rate_' + mode + '"]')
+        const group = card.locator('xpath=ancestor::*[@data-step-process][1]')
+        const disclosure = group.locator('button[data-process-activity][aria-expanded="false"]:visible').first()
+        if (await disclosure.count() && !(await card.first().isVisible())) await disclosure.click()
+      }
+      await revealToolProcess()
       const trace = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
       assert.equal(trace[0].value, '↓ 0 B')
       assert.ok(trace.length > 14, 'Numeric animation traverses intermediate frames even with reduced motion')
@@ -333,7 +343,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       assert.ok(values.every(total => total <= expected), 'The animation never exceeds actual bytes')
       const firstId = await page.evaluate(() => window.firstWireId)
       const saved = page.locator('[data-dsh-general-request-bytes="settled"][data-dsh-general-request-id="' + firstId + '"]')
-      await saved.waitFor({ state: 'attached' })
+      await saved.waitFor({ state: 'visible' })
       assert.equal(await saved.count(), 1, 'The total stays with its original tool after completion')
       assert.equal(await saved.evaluate(node => getComputedStyle(node).animationName), 'none')
       const expectedText = '↓ ' + (expected < 1000 ? expected +' B' : (Math.floor(expected / 100) / 10).toFixed(1) + ' KB')
@@ -367,17 +377,36 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         'The display moves from bytes to kilobytes without a per-second unit')
       const totals = tail.map(entry => displayedBytes(entry.value))
       assert.ok(totals.every((total, i) => i === 0 || total >= totals[i - 1]), 'Settlement stays monotonic')
-      if (mode === 'desktop') {
-        const activeChat = page.locator('[data-conversation-content][data-conversation-session]:visible').first()
-        const session = await activeChat.getAttribute('data-conversation-session')
-        await page.getByRole('button', { name: 'New session', exact: true }).last().click()
-        await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') !== id, session)
-        assert.equal(await page.locator('[data-dsh-general-request-bytes]:visible').count(), 0, 'Old counters do not follow into another session')
-        await page.locator('[data-row-key="session:' + session + '"]').click()
-        await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') === id, session)
-        assert.equal(await page.locator('[data-dsh-general-request-early], [data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
-          'Returning to a session does not stack previous readings at its footer')
+      const ownerOf = label => label.evaluate(node => {
+        const assistant = node.closest('[data-chat-flow-kind="assistant-step"]')
+        const tool = node.closest('[data-chat-call-id]')
+        return tool?.getAttribute('data-chat-call-id') ?? assistant?.getAttribute('data-chat-node-key')
+      })
+      const originalOwner = await ownerOf(saved)
+      assert.ok(originalOwner, 'The original reading has a native owner')
+      const activeChat = page.locator('[data-conversation-content][data-conversation-session]:visible').first()
+      const session = await activeChat.getAttribute('data-conversation-session')
+      async function revealSidebarFor(target) {
+        if (await target.isVisible()) return
+        await page.locator('[data-sidebar-opener]:not([inert] *):visible').or(
+          page.locator('[data-sidebar-toggle]:not([inert] *):visible'),
+        ).first().click()
       }
+      const newSession = page.getByRole('button', { name: 'New session', exact: true }).last()
+      await revealSidebarFor(newSession)
+      await newSession.click()
+      await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') !== id, session)
+      await saved.waitFor({state:'detached'})
+      assert.equal(await page.locator('[data-dsh-general-request-bytes]:visible').count(), 0, 'Old counters do not follow into another session')
+      const sessionRow = page.locator('[data-row-key="session:' + session + '"]')
+      await revealSidebarFor(sessionRow)
+      await sessionRow.click()
+      await page.waitForFunction(id => document.querySelector('[data-conversation-content][data-conversation-session]')?.getAttribute('data-conversation-session') === id, session)
+      await revealToolProcess()
+      await saved.waitFor({state:'visible'})
+      assert.equal(await ownerOf(saved), originalOwner, 'The reading returns to the same native owner')
+      assert.equal(await page.locator('[data-dsh-general-request-early], [data-turn-tail] [data-dsh-general-request-bytes]').count(), 0,
+        'Returning to a session does not stack previous readings at its footer')
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({ state: 'attached' })
       if (await openProcess.count()) await openProcess.click()

@@ -16,7 +16,7 @@
 | :--- | :--- |
 | **消息编辑** | 放大对话输入框，在弹窗内多行编辑，保留 `/` 指令和 `@` 引用。回车换行，「保存」将草稿带回原输入框。<br><a href="docs/screenshots/composer.webp"><img src="docs/screenshots/composer.webp" alt="消息编辑实拍" width="300"></a> |
 | **页面刷新** | 从展开的左侧栏顶部刷新页面，首页和会话页均可使用。<br><a href="docs/screenshots/page-refresh.webp"><img src="docs/screenshots/page-refresh.webp" alt="页面刷新实拍" width="300"></a> |
-| **模型响应统计** | 逐请求显示累计下行量（B/KB）；思考、正文和工具调用分别显示 Token 估算。已完成请求的读数在刷新后清除。<br><a href="docs/screenshots/response-metrics.webp"><img src="docs/screenshots/response-metrics.webp" alt="模型响应统计实拍" width="300"></a> |
+| **模型响应统计** | 逐请求显示累计下行量（B/KB），只显示在该请求的思考标题、正文上方或对应工具卡片中；对应位置未显示时暂不展示下行量。思考、正文和工具调用分别显示 Token 估算。已完成请求的读数在刷新后清除。<br><a href="docs/screenshots/response-metrics.webp"><img src="docs/screenshots/response-metrics.webp" alt="模型响应统计实拍" width="300"></a> |
 | **工具卡片** | 折叠时预览输出或错误；连续成功的只读调用可合并展开；运行中显示已等时间和可读取的超时上限。完成后的耗时按 DSH 工具记录计算，刷新后可重新显示。<br><a href="docs/screenshots/tool-presentation.webp"><img src="docs/screenshots/tool-presentation.webp" alt="工具卡片实拍" width="300"></a> |
 | **终止工具** | 一键终止当前批次的工具，Agent 继续当前轮。支持普通模式与 PTC。<br><a href="docs/screenshots/tool-interrupt.webp"><img src="docs/screenshots/tool-interrupt.webp" alt="终止工具实拍" width="300"></a> |
 | **待发送消息** | 插话和排队消息共用 DSH 原生队列面板，送达前可编辑或撤回。<br><a href="docs/screenshots/pending-messages.webp"><img src="docs/screenshots/pending-messages.webp" alt="待发送消息实拍" width="300"></a> |
