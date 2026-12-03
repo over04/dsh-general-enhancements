@@ -51,6 +51,7 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
   const steer = process.env.DSH_TEST_STEER === '1'
   const batch = process.env.DSH_TEST_BATCH === '1'
   const deadlines = process.env.DSH_TEST_DEADLINES
+  const jobWait = process.env.DSH_TEST_JOB_WAIT
   const durationSelector = '[data-dsh-general-tool-duration=live]'
   let followupResult, skippedResult
   const received = []
@@ -79,7 +80,11 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
       emit('content_block_start',{index:0,content_block:{type:'tool_use',id,name:tool,input:{}}})
       emit('content_block_delta',{index:0,delta:{type:'input_json_delta',
         partial_json:JSON.stringify(ptc ? {
-          code: (ptc === 'group' ? "await tools.bash({command:'printf first', description:'First fixture'}); " : '') +
+          code: jobWait
+            ? "const result = await tools.bash({command:'sleep 25', description:'Background deadline fixture', run_in_background:true}); " +
+              "await tools.job_output({job_id:result.jobId, wait:true" +
+              (jobWait === 'explicit' ? ', timeout_ms:150000' : '') + "});"
+            : (ptc === 'group' ? "await tools.bash({command:'printf first', description:'First fixture'}); " : '') +
             "try { " + (useSsh
               ? 'await tools.ssh_exec(' + JSON.stringify({
                 alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
@@ -247,6 +252,12 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
           await parent.locator(durationSelector).filter({hasText:outerLimit}).waitFor()
           const activeChild = compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')
           await activeChild.locator(durationSelector).filter({hasText:innerLimit}).first().waitFor()
+        }
+        if (jobWait) {
+          const activeChild = compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')
+          const limit = jobWait === 'explicit' ? / \/ 2m 30s$/ : / \/ 30s$/
+          await activeChild.locator(durationSelector).filter({hasText:limit}).first().waitFor()
+          assert.doesNotMatch(await parent.locator(durationSelector).textContent(),limit,'inner limit must not leak to parent')
         }
         assert.equal(await root.locator(buttonSelector).count(),1)
         if (compact) {

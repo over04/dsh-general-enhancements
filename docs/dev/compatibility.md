@@ -26,6 +26,7 @@
 | 模型响应流量及输出 token | DSH Web：对照未压缩的 write 响应与 gzip 压缩的 edit 响应，校验完整 HTTP 响应体字节数和工具正常执行。另用并发 HTTP 测试区分 DeepSeek Messages 与 OpenAI Responses 的请求归属；移动 WebKit 下思考和正文分别显示；DeepSeek V4/V4.1 的中文、代码与混排样本与 Hugging Face Rust 分词结果一致，另验证分段、重试隔离及工具名与模型生成参数独立计数。 |
 | 工具卡片 | DSH Web 0.2.2-rc.5、0.2.3-alpha.3 的桌面及 iPhone WebKit：验证工具 Token、耗时冻结、折叠输出预览与连续只读调用展开。 |
 | 工具超时显示 | DSH Web 0.2.2-rc.5 与 0.2.3-alpha.3：普通模式和 PTC 均通过。RC 核对未传参数时 Bash 为 60 秒、PTC 外层为 120 秒；alpha 核对显式的 Bash 41 秒与 PTC 外层 93 秒不会混用。普通模式与 PTC 各经桌面 WebKit 或 iPhone WebKit 配置验证，均能终止当前批次并继续同一轮。 |
+| PTC 读取后台任务输出 | DSH Web 0.2.2-rc.5 的 iPhone WebKit 配置验证显式 `timeout_ms: 150000`；0.2.3-alpha.3 的桌面 WebKit 验证未传参数时读到 30 秒默认值。内层上限未混入外层。单测覆盖上限截断、非等待读取、其他插件和无法确认的配置。 |
 | 普通输入框 | iPhone 13 配置的移动 WebKit：不打开编辑弹窗，验证停止生成及缩放、恢复视口期间，输入框与任务栏仍处于会话底部。 |
 | 工具批次中断 | DSH Web 0.2.2-rc.5 移动 WebKit：中断运行中的 Bash，跳过同批后续命令，并验证同一轮的新批次仍能执行。独立测试覆盖同批并行工具与会话隔离。 |
 | PTC 中断 | DSH Web 0.2.3-alpha.3：代码块折叠与展开时都只显示外层「终止」；中断不被程序内的异常捕获吞掉，Agent 继续当前轮。 |

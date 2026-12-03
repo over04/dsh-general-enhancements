@@ -64,3 +64,46 @@ test('live deadlines are scoped by session and exact call id and cleared on sett
     assert.deepEqual(await read('session-a'),[])
   } finally {cleanup()}
 })
+
+test('job_output reads its own live budget for normal and PTC, never starts or kills the job', () => {
+  const {ctx} = fixture()
+  const schema = {name:'job_output',parameters:{type:'object',properties:{
+    job_id:{type:'string'},wait:{type:'boolean'},
+    timeout_ms:{type:'number',description:'Max wait in milliseconds with wait: true. Defaults to and is capped by configuration.'},
+  }}}
+  const entry = {options:{name:'@deepseek-ai/dsh-tool-jobs'},disabled:false}
+  const active = {uid:1,entry,effectiveConfig:{waitTimeoutMs:31_000,maxWaitTimeoutMs:250_000}}
+  const fibers = [active]
+  let status = 'running'
+  const agent = {id:'session-a'}
+  const host = {...ctx,registry:{values:()=>[{fibers}]},
+    get:key=>key === 'jobs'?{get:(job,caller)=>{
+      assert.equal(job,'demo-job')
+      assert.equal(caller,'session-a')
+      return {status}
+    }}:ctx.get(key),
+  }
+  const run = options => resolveToolTimeout(host,{name:'job_output',schema,agent,
+    arguments:{job_id:'demo-job',wait:true,...options}})
+  assert.equal(run({timeout_ms:150_000}),150_000)
+  fibers.push({uid:2,entry:{options:{name:'third-party-jobs'},disabled:false},
+    effectiveConfig:{waitTimeoutMs:500,maxWaitTimeoutMs:1000}})
+  assert.equal(run({timeout_ms:150_000}),150_000)
+  fibers.pop()
+  assert.equal(run({}),31_000)
+  assert.equal(run({timeout_ms:900_000}),250_000)
+  assert.equal(run({wait:false,timeout_ms:150_000}),undefined)
+  assert.equal(run({timeout_ms:-1}),undefined)
+  const native = {...exec('job_output',{job_id:'demo-job',wait:true,timeout_ms:150_000},schema),agent}
+  assert.equal(resolveToolTimeout(host,native),150_000)
+  const custom = {...native,definition:{...schema,parameters:{properties:{job_id:{type:'string'},wait:{type:'boolean'},timeout_ms:{type:'number'}}}}}
+  assert.equal(resolveToolTimeout(host,custom),undefined)
+  status = 'completed'
+  assert.equal(run({timeout_ms:150_000}),undefined)
+  status = 'running'
+  fibers.push({...active,effectiveConfig:{waitTimeoutMs:500,maxWaitTimeoutMs:5000}})
+  assert.equal(run({timeout_ms:150_000}),undefined)
+  fibers.pop()
+  entry.disabled=true
+  assert.equal(run({timeout_ms:150_000}),undefined)
+})
