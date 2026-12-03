@@ -130,6 +130,11 @@
       "version": "0.1.0-dev.26",
       "source": "7dd0721ffec3cd1a9b1a88749953c7ffa305b2b6",
       "commit": "e2db369403b0bcaf95b1f17883fcadd5b95eb8bc"
+    },
+    {
+      "version": "0.1.0-dev.27",
+      "source": "35f882279c4e4d923f99b6f511670457d31cdf7c",
+      "commit": "f9584254aa4d5e0383efc93ae5fb892339a7fd9c"
     }
   ]
 }
