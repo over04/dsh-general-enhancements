@@ -1,7 +1,5 @@
 # DSH 通用增强
 
-[![DSH 通用增强图标](https://raw.githubusercontent.com/over04/dsh-general-enhancements/main/docs/icon.svg)](https://github.com/over04/dsh-general-enhancements/blob/main/docs/icon.svg)
-
 ## 功能
 
 - **消息编辑**：放大对话输入框，在弹窗内多行编辑，保留 `/` 指令和 `@` 引用。回车换行，「保存」将草稿带回原输入框。
@@ -19,4 +17,4 @@
 dsh plugin --profile web add git+https://github.com/over04/dsh-general-enhancements.git#dev
 ```
 
-[兼容性报告](https://github.com/over04/dsh-general-enhancements/blob/dev/docs/dev/compatibility.md)
+[兼容性报告](https://github.com/over04/dsh-general-enhancements/blob/dev/docs/dev/compatibility.md) · [插件图标](https://github.com/over04/dsh-general-enhancements/blob/main/docs/icon.svg)
