@@ -5,17 +5,27 @@ on:
     branches: [dev]
   workflow_dispatch:
     inputs:
+      action:
+        description: '选择操作'
+        type: choice
+        options: [release, bump]
+        default: release
       channel:
-        description: '发布通道'
+        description: '发布通道，仅 release 使用'
         type: choice
         options: [alpha, rc, stable]
         default: alpha
+      part:
+        description: '版本位，仅 bump 使用，选中即加一'
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
 
 jobs:
-  dev:
+  build:
     if: github.event_name == 'push'
     uses: over04/plugin-index/.github/workflows/publish.yml@main
     with:
@@ -25,10 +35,19 @@ jobs:
     secrets: inherit
 
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: inputs.action == 'release'
     uses: over04/plugin-index/.github/workflows/publish.yml@main
     with:
       channel: ${{ inputs.channel }}
+      runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
+      test: 'npm run check:build'
+    secrets: inherit
+
+  bump:
+    if: inputs.action == 'bump'
+    uses: over04/plugin-index/.github/workflows/publish.yml@main
+    with:
+      part: ${{ inputs.part }}
       runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
       test: 'npm run check:build'
     secrets: inherit
