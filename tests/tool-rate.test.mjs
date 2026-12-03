@@ -11,6 +11,7 @@ import { createGzip, constants as zlib } from 'node:zlib'
 
 const binary = process.env.DSH_BIN ?? 'dsh'
 const tokenOnly = process.env.DSH_TOKEN_ONLY === '1'
+const metricsOnly = process.env.DSH_TEST_METRICS === '1'
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
 test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 150_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
@@ -179,8 +180,11 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
-    for (const mode of (tokenOnly ? ['mobile'] : ['short', 'plain', 'stop', 'desktop', 'mobile'])) {
-      const mobile = mode === 'mobile' || mode === 'stop'
+    const cases = tokenOnly ? ['mobile'] : metricsOnly ? ['short', 'short-mobile']
+      : ['short', 'short-mobile', 'plain', 'stop', 'desktop', 'mobile']
+    for (const scenario of cases) {
+      const mode = scenario === 'short-mobile' ? 'short' : scenario
+      const mobile = mode === 'mobile' || mode === 'stop' || scenario === 'short-mobile'
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], reducedMotion: 'reduce' }
         : { viewport: { width: 1280, height: 820 } })
@@ -246,6 +250,28 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         assert.equal(await shortTotal.count(), 1, 'A short text-only response still has its own readout')
         assert.ok(await shortTotal.evaluate(node => node.parentElement.parentElement.firstElementChild === node.parentElement && getComputedStyle(node.parentElement).justifyContent === 'flex-end'),
           'The request reading appears above prose, not below it')
+        const seat = shortTotal.locator('..')
+        await seat.locator('[data-dsh-general-output-tokens="text"]').waitFor()
+        const layout = await shortTotal.evaluate(bytes => {
+          const seat = bytes.parentElement
+          const token = seat.querySelector('[data-dsh-general-output-tokens="text"]')
+          const range = document.createRange()
+          range.selectNodeContents(bytes)
+          const wireText = range.getBoundingClientRect()
+          range.selectNodeContents(token)
+          const tokenText = range.getBoundingClientRect()
+          return {
+            gap: wireText.left - tokenText.right,
+            right: seat.getBoundingClientRect().right - wireText.right,
+            topDelta: Math.abs(wireText.top - tokenText.top),
+          }
+        })
+        assert.ok(Math.abs(layout.gap - 6) <= 1 && Math.abs(layout.right) <= 2 && layout.topDelta <= 1,
+          scenario + ': the token and byte text sit 6px apart on the same, right-aligned line: ' + JSON.stringify(layout))
+        if (process.env.DSH_METRICS_SCREENSHOTS) {
+          const path = resolve(process.env.DSH_METRICS_SCREENSHOTS, 'response-metrics-' + scenario + '.png')
+          await page.locator('[data-conversation-content]:visible').last().screenshot({path, animations:'disabled'})
+        }
         assert.equal(await page.locator('[data-chat-call-id]').count(), 0)
         await page.close()
         continue
