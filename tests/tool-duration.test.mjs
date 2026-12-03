@@ -11,7 +11,7 @@ runInNewContext(await readFile(new URL('../lib/client.toolduration.js', import.m
     exported = factory()
   }}},
 })
-const {makeTimingIndex, display} = exported
+const {makeTimingIndex, display, durationText} = exported
 const entry = (type, time, data) => ({event:{type,time,data}})
 const start = (callId, time, turn = 2, step = 0) => entry('tool/call', time, {callId,turn,step})
 const done = (callId, time, error) => entry('tool/result', time, {message:{source:{callId}},error})
@@ -101,4 +101,57 @@ test('compaction and repair are not native completion clocks', () => {
     start('repaired', 3000), done('repaired', 60000, {code:'TOOL_OUTCOME_UNKNOWN'})])
   verify(timing, 'finished', 'ok', 65000, 1500, false)
   verify(timing, 'repaired', 'error', 65000, undefined, undefined)
+})
+
+const deadline = (callId, startedAt, timeoutMs) => ({callId,startedAt,timeoutMs})
+
+test('shows only host-effective deadlines, never the requested model argument', () => {
+  const timing = makeTimingIndex()
+  const call = start('normal', 1000)
+  call.event.data.arguments = {timeoutMs:600_000}
+  timing.apply([call])
+  assert.equal(durationText(timing.read('normal', 'running', 12_003)), '11s')
+  timing.applyDeadlines([deadline('normal', 11_000, 300_000)])
+  assert.equal(timing.read('normal', 'preparing', 23_800), undefined)
+  assert.equal(durationText(timing.read('normal', 'running', 23_800), true), '12秒 / 5分')
+
+  timing.apply([done('normal', 41_999)])
+  assert.equal(durationText(timing.read('normal', 'ok', 100_000), true), '30秒')
+})
+
+test('PTC outer and inner deadlines stay independent', () => {
+  const timing = makeTimingIndex()
+  const bash = {subCallId:'code:ptc:1',rootCallId:'code',parentCallId:'code'}
+  const ask = {subCallId:'code:ptc:2',rootCallId:'code',parentCallId:'code'}
+  timing.apply([start('code', 1000), entry('tool/ptc-dispatch-start', 2000, bash),
+    entry('tool/ptc-dispatch', 9000, bash), entry('tool/ptc-dispatch-start', 9001, ask)])
+  timing.applyDeadlines([deadline('code', 2000, 93_000), deadline(bash.subCallId, 3000, 41_000), deadline(ask.subCallId, 10_000, null)])
+  assert.equal(durationText(timing.read('code', 'running', 12_000)), '10s / 1m 33s')
+  assert.equal(durationText(timing.read(bash.subCallId, 'ok', 12_000)), '6s')
+  assert.equal(durationText(timing.read(ask.subCallId, 'running', 12_000)), '2s')
+})
+
+test('live snapshot removal hides the old limit but keeps the elapsed origin', () => {
+  const timing = makeTimingIndex()
+  timing.apply([start('call', 1000)])
+  timing.applyDeadlines([deadline('call', 2000, 50_000)], true)
+  assert.equal(durationText(timing.read('call', 'running', 5000)), '3s / 50s')
+  timing.applyDeadlines([], true)
+  assert.equal(durationText(timing.read('call', 'running', 6000)), '4s')
+})
+
+test('earliest enforced deadline wins even on out-of-order replay', () => {
+  const timing = makeTimingIndex()
+  timing.applyDeadlines([deadline('call', 1200, 120_000)])
+  timing.apply([start('call', 1000)])
+  timing.applyDeadlines([deadline('call', 1210, 50_000), deadline('call', 1212, 0),
+    deadline('call', 1213, null), deadline('call', 1200, 180_000)])
+  assert.equal(durationText(timing.read('call', 'running', 3200)), '1s / 50s')
+})
+
+test('formats exact timeout without unnecessary trailing zero units', () => {
+  assert.equal(durationText({ms:0, live:true, timeoutMs:750}), '0s / 750ms')
+  assert.equal(durationText({ms:0, live:true, timeoutMs:1500}, true), '0秒 / 1.5秒')
+  assert.equal(durationText({ms:1050, live:true, timeoutMs:94_500}), '1s / 1m 34.5s')
+  assert.equal(durationText({ms:11050, live:true, timeoutMs:3_600_000}, true), '11秒 / 1小时')
 })

@@ -50,6 +50,8 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
   const ptc = process.env.DSH_TEST_PTC
   const steer = process.env.DSH_TEST_STEER === '1'
   const batch = process.env.DSH_TEST_BATCH === '1'
+  const deadlines = process.env.DSH_TEST_DEADLINES
+  const durationSelector = '[data-dsh-general-tool-duration=live]'
   let followupResult, skippedResult
   const received = []
   const tool = ptc ? 'run_code' : useSsh ? 'ssh_exec' : 'bash'
@@ -82,12 +84,14 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
               ? 'await tools.ssh_exec(' + JSON.stringify({
                 alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
               }) + '); '
-              : "await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'}); ") +
+              : "await tools.bash({command:'sleep 25; printf wrong', description:'Long fixture'" +
+                (deadlines === 'explicit' ? ', timeoutMs: 41_000' : '') + "}); ") +
             "} catch (error) { inspect(error.message); } inspect('Program continued after tool interruption.');",
           description:'PTC interrupt fixture',
+          ...(deadlines === 'explicit' ? {timeoutMs: 93_000} : {}),
         } : useSsh ? {
           alias:'loopback-test', command:'printf "%s" "$$" > worker.pid; sleep 25; printf wrong > late.txt'
-        } : {command:steer ? 'sleep 70' : 'sleep 25; printf wrong', description:'Long harmless fixture command'})}})
+        } : {command:steer ? 'sleep 70' : 'sleep 25; printf wrong', description:'Long harmless fixture command', ...(deadlines === 'explicit' ? {timeoutMs:41_000} : {})})}})
       if (batch) {
         emit('content_block_stop',{index:0})
         emit('content_block_start',{index:1,content_block:{type:'tool_use',id:'toolu_waiting_batch',name:'bash',input:{}}})
@@ -237,6 +241,13 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
         const targeted = parent.getByRole('button',{name:'Interrupt',exact:true})
         await (compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')).first().waitFor()
         await targeted.waitFor()
+        if (deadlines) {
+          const outerLimit = deadlines === 'explicit' ? / \/ 1m 33s$/ : / \/ 2m$/
+          const innerLimit = deadlines === 'explicit' ? / \/ 41s$/ : / \/ 1m$/
+          await parent.locator(durationSelector).filter({hasText:outerLimit}).waitFor()
+          const activeChild = compact ? root.locator('[data-current-subcall]') : root.locator('[data-subcalls]')
+          await activeChild.locator(durationSelector).filter({hasText:innerLimit}).first().waitFor()
+        }
         assert.equal(await root.locator(buttonSelector).count(),1)
         if (compact) {
           await parent.locator('[aria-expanded="false"]').first().click()
@@ -269,6 +280,7 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
         return
       }
       await interrupt.waitFor()
+      if (deadlines) await root.locator(durationSelector).filter({hasText:deadlines === 'explicit' ? / \/ 41s$/ : / \/ 1m$/}).waitFor()
       let pid
       if(useSsh){
         for(let i=0;i<30&&!pid;i++){
