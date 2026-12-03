@@ -1,0 +1,50 @@
+import {mountComposer} from './features/composer.js'
+import {mountPageRefresh} from './features/page-refresh.js'
+import {mountModelMetrics} from './features/model-metrics.js'
+import {mountInterruptControls} from './features/tools/interrupt-controls.js'
+import {mountSteeringDock, type SlotService, type ReactApi} from './features/steering-dock.js'
+declare global {
+  interface DshBrowserModules {react: ReactApi}
+}
+
+type Cleanup = () => void
+type Effect = () => void | Cleanup
+interface Scope {effect(effect: Effect, label: string): void}
+interface PluginContext extends Scope {
+  inject(uses: ['slots'], callback: (scope: Scope & {slots: SlotService}) => void): void
+  inject(uses: ['sessions'], callback: (scope: Scope & {sessions: DshToolSessions}) => void): void
+}
+window.__ModuleLoader__.load({
+  id: 'dsh-general-enhancements',
+  factory(require) {
+    return { apply(ctx: PluginContext) {
+      ctx.effect(mountComposer, 'dsh-general-enhancements')
+      ctx.effect(mountPageRefresh, 'dsh-general-page-refresh')
+      ctx.effect(mountInterruptControls, 'dsh-general-tool-interrupt-controls')
+      ctx.inject(['slots'], scope => {
+        scope.effect(() => mountSteeringDock(scope.slots, require('react')), 'dsh-general-merged-queue')
+      })
+      ctx.inject(['sessions'], scope => {
+        scope.effect(() => mountModelMetrics(scope.sessions), 'dsh-general-model-metrics')
+        scope.effect(() => {
+          let disposed = false
+          const cleanups: Array<() => void> = []
+          const streams = [
+            require.async('./client.toolpreview.js'),
+            require.async('./client.toolduration.js'),
+            require.async('./client.toolgroup.js'),
+          ]
+          for (const stream of streams) void stream.then(({mount}) => {
+            if (disposed || typeof mount !== 'function') return
+            const release = mount(scope.sessions)
+            if (typeof release === 'function') cleanups.push(release)
+          }).catch(() => { /* Native tool rows remain usable if a decoration cannot load. */ })
+          return () => {
+            disposed = true
+            for (const release of cleanups.reverse()) release()
+          }
+        }, 'dsh-general-tool-presentation')
+      })
+    } }
+  }
+})

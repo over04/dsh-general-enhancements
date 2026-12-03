@@ -25,6 +25,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify TypeScript and generated distribution
+        run: npm ci && npm run check:build
       - name: Test distribution publisher
         run: node --test scripts/publish-dsh.test.mjs
       - name: Publish pending distributions

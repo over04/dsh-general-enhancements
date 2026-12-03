@@ -16,7 +16,10 @@
     "cordis.patch.yml"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node scripts/build.ts",
+    "check:build": "npm run typecheck && node scripts/build.ts --check"
   },
   "dsh": {
     "client": {
@@ -34,7 +37,11 @@
     "dsh": ">=0.2.2-rc.5 <0.3.0-0"
   },
   "devDependencies": {
-    "playwright-core": "1.65.2"
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.2",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.65.2",
+    "typescript": "5.9.3"
   },
   "dependencies": {
     "@huggingface/tokenizers": "0.2.0",
