@@ -21,8 +21,6 @@
 | **终止工具** | 一键终止当前批次的工具，Agent 继续当前轮。支持普通模式与 PTC。<br><a href="docs/screenshots/tool-interrupt.webp"><img src="docs/screenshots/tool-interrupt.webp" alt="终止工具实拍" width="300"></a> |
 | **待发送消息** | 插话和排队消息共用 DSH 原生队列面板，送达前可编辑或撤回。<br><a href="docs/screenshots/pending-messages.webp"><img src="docs/screenshots/pending-messages.webp" alt="待发送消息实拍" width="300"></a> |
 
-<sub>实拍：DSH Web 0.2.2-rc.5 / 0.2.3-alpha.3 · 本地演示会话 · 点击图片可看原图</sub>
-
 ## Git 安装
 
 安装 Web profile 的开发预览：
