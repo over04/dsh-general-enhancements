@@ -12,7 +12,7 @@
 | `src/client/features/` | 消息编辑、页面刷新、指标、队列和工具卡片 |
 | `lib/` | 提交给 Git 分发的生成入口、浏览器块及词表资源 |
 
-使用 Node.js 24。开发时编辑 `src/`，由 `scripts/build.ts` 生成 `lib/` 的 JavaScript；原有分发入口路径保持不变。CI 在发版前校验严格类型和产物一致性。现有的测试与发布支持工具保留其入口。
+使用 Node.js 24。开发时编辑 `src/`，由 `scripts/build.ts` 生成 `lib/` 的 JavaScript；原有分发入口路径保持不变。CI 在发版前校验严格类型和产物一致性。发布走 [plugin-index 的可复用工作流](https://github.com/over04/plugin-index/blob/main/docs/plugin-development/publishing.md)，本仓库只声明通道和 `runtime`。
 
 ```sh
 npm ci
