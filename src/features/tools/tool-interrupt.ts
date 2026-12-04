@@ -3,7 +3,7 @@ import { isSshService, makeSshInterrupt, type RemoteExecution } from './ssh-inte
 import { object, validId, type Execution, type HostScope } from '../../shared/host.js'
 
 interface Entry {
-  outer: boolean
+  root: string
   confirmed: boolean
   remote: RemoteExecution | null
   stopPromise: Promise<boolean> | null
@@ -89,7 +89,7 @@ export function mountToolInterrupt(ctx: HostScope) {
     const parent = exec.signal
     const controller = new AbortController()
     const entry: Entry = {
-      outer: !validId(exec.rootCallId) || exec.rootCallId === call,
+      root: validId(exec.rootCallId) ? exec.rootCallId : call,
       confirmed:false, remote:null, stopPromise:null,
       stop() {
         if (!entry.remote) {
@@ -142,9 +142,12 @@ export function mountToolInterrupt(ctx: HostScope) {
       if (request.method === 'GET') {
         const session = new URL(request.url).searchParams.get('session')
         if (!validId(session)) return json([],400)
-        return json([...live.values()].filter(batch=>batch.session===session).flatMap(batch=>
-          [...batch.entries].flatMap(([call,entry]) => entry.outer
-            ? [{call,batch:batch.id,pending:batch.stopping && !batch.failed}] : [])).slice(0,64))
+        return json([...live.values()].filter(batch => batch.session === session).flatMap(batch => {
+          // A nested execution can still drain after its outer program has exited.
+          // Keep its batch interruptible, anchored to the outer call only.
+          const roots = new Set([...batch.entries.values()].map(entry => entry.root))
+          return [...roots].map(call => ({call, batch:batch.id, pending:batch.stopping && !batch.failed}))
+        }))
       }
       if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) return json(null,415)
       let body: unknown

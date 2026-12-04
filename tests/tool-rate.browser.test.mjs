@@ -180,8 +180,10 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
-    const cases = tokenOnly ? ['mobile'] : metricsOnly ? ['short', 'short-mobile']
-      : ['short', 'short-mobile', 'plain', 'stop', 'desktop', 'mobile']
+    const cases = (tokenOnly ? ['mobile'] : metricsOnly ? ['short', 'short-mobile']
+      : ['short', 'short-mobile', 'plain', 'stop', 'desktop', 'mobile'])
+      .filter(mode => !process.env.DSH_TEST_RATE_CASE || mode === process.env.DSH_TEST_RATE_CASE)
+    assert.ok(cases.length, 'Select a known traffic test case')
     for (const scenario of cases) {
       const mode = scenario === 'short-mobile' ? 'short' : scenario
       const mobile = mode === 'mobile' || mode === 'stop' || scenario === 'short-mobile'
@@ -198,7 +200,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
           const element = window.firstWireId === undefined ? null : document.querySelector('[data-dsh-general-request-bytes][data-dsh-general-request-id="' + window.firstWireId + '"]')
           const value = element?.textContent ?? null
           if (window.rateTrace.at(-1)?.value !== value) window.rateTrace.push({
-            time: Date.now(), value, target: element?.title ?? null, state: element?.getAttribute('data-dsh-general-request-bytes')
+            time: Date.now(), value, target: element?.title ?? null, state: element?.getAttribute('data-dsh-general-request-bytes'),
+            owner: element?.closest('[data-chat-call-id]')?.getAttribute('data-chat-call-id') ??
+              element?.closest('[data-chat-node-key]')?.getAttribute('data-chat-node-key')
           })
         }
         new MutationObserver(observe).observe(document, { subtree: true, childList: true, characterData: true })
@@ -323,13 +327,23 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       if (mode === 'mobile') assert.equal(await label.evaluate(node => getComputedStyle(node).animationName), 'none')
       assert.match(await label.innerText(), /^↓ (?:\d+ B|\d+(?:\.\d+) KB)$/)
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({state:'attached'})
-      const openProcess = page.locator('[data-turn-process][aria-expanded="false"]:visible').last()
+      // The reply appears before the turn settles and collapses its process rows.
+      await page.locator('[data-composer-card]').getByRole('button', {name:/stop/i}).waitFor({state:'hidden'})
+      const firstId = await page.evaluate(() => window.firstWireId)
+      assert.ok(firstId, 'the live request was observed before settlement')
+      const saved = page.locator('[data-dsh-general-request-bytes="settled"][data-dsh-general-request-id="' + firstId + '"]')
+      const card = page.locator('[data-chat-call-id="toolu_receive_rate_' + mode + '"]')
+      const turn = await card.first().evaluate(node => node.closest('[data-chat-turn]')?.getAttribute('data-chat-turn'))
+      assert.ok(turn, 'the original tool belongs to a completed turn')
+      const turnProcess = page.locator('button[data-turn-process="' + turn + '"]:visible').first()
       async function revealToolProcess() {
-        if (await openProcess.count()) await openProcess.click()
-        const card = page.locator('[data-chat-call-id="toolu_receive_rate_' + mode + '"]')
+        // The reading can briefly look settled while DSH is still building the
+        // completed turn's process section, so wait for that turn's control.
+        await turnProcess.waitFor()
+        if (await turnProcess.getAttribute('aria-expanded') === 'false') await turnProcess.click()
         const group = card.locator('xpath=ancestor::*[@data-step-process][1]')
         const disclosure = group.locator('button[data-process-activity][aria-expanded="false"]:visible').first()
-        if (await disclosure.count() && !(await card.first().isVisible())) await disclosure.click()
+        if (await disclosure.isVisible()) await disclosure.click()
       }
       await revealToolProcess()
       const trace = (await page.evaluate(() => window.rateTrace)).filter(entry => entry.value !== null)
@@ -341,8 +355,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       assert.ok(firstDisplay > 0 && firstDisplay < firstTarget / 4, 'The first increase approaches the target without jumping')
       const displayedBytes = value => Number(value.match(/([\d.]+) /)[1]) * (value.endsWith(' KB') ? 1000 : 1)
       const values = trace.map(entry => displayedBytes(entry.value))
-      assert.ok(values.every((rate, i) => i === 0 || rate >= values[i - 1]),
-        'The readout never falls during slowdown, pause, or settlement: ' + values.join(','))
+      const drop = values.findIndex((rate, i) => i > 0 && rate < values[i - 1])
+      assert.equal(drop, -1, mode + ': the readout never falls during slowdown, pause, or settlement: ' +
+        JSON.stringify(trace.slice(Math.max(0, drop - 2), drop + 3)))
       if (mode === 'mobile') {
         assert.ok(mobileGap.to - mobileGap.from >= 1450)
         assert.ok(trace.every(entry => entry.time <= mobileGap.from + 1000 || entry.time >= mobileGap.to),
@@ -354,9 +369,19 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       assert.ok(mode === 'mobile' ? expected < Buffer.byteLength(content) : expected > Buffer.byteLength(content),
         'The full HTTP response is counted before decompression')
       assert.ok(values.every(total => total <= expected), 'The animation never exceeds actual bytes')
-      const firstId = await page.evaluate(() => window.firstWireId)
-      const saved = page.locator('[data-dsh-general-request-bytes="settled"][data-dsh-general-request-id="' + firstId + '"]')
-      await saved.waitFor({ state: 'visible' })
+      await saved.waitFor({ state: 'visible' }).catch(async error => {
+        console.log(mode, 'missing settled reading', firstId, await page.evaluate(() => ({
+          trace:window.rateTrace.slice(-6),
+          readings:[...document.querySelectorAll('[data-dsh-general-request-bytes]')].map(node => ({
+            id:node.dataset.dshGeneralRequestId, state:node.dataset.dshGeneralRequestBytes, text:node.textContent,
+          })),
+          rows:[...document.querySelectorAll('[data-chat-call-id]')].map(node => ({
+            id:node.dataset.chatCallId, concealed:node.closest('[hidden], [inert], [data-turn-process-hidden="true"], [data-turn-process-inline="true"]')?.outerHTML.split('>')[0],
+            rendered:node.getClientRects().length,
+          })),
+        })))
+        throw error
+      })
       assert.equal(await saved.count(), 1, 'The total stays with its original tool after completion')
       assert.equal(await saved.evaluate(node => getComputedStyle(node).animationName), 'none')
       const expectedText = '↓ ' + (expected < 1000 ? expected +' B' : (Math.floor(expected / 100) / 10).toFixed(1) + ' KB')
@@ -422,7 +447,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         'Returning to a session does not stack previous readings at its footer')
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.locator('[data-conversation-content]').getByText('Fixture complete for ' + mode + '.', { exact: true }).last().waitFor({ state: 'attached' })
-      if (await openProcess.count()) await openProcess.click()
+      await revealToolProcess()
       assert.equal(await page.locator('[data-dsh-general-request-bytes]').count(), 0, 'Reload clears the total')
       console.log(mode + ' WebKit regression passed')
       await page.close()

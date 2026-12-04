@@ -1,7 +1,14 @@
-import {activeConversations, callSelector, chatKey, chatSelector, inTranscript, visible} from '../../web/conversation.js'
+import {activeConversations, callSelector, chatKey, chatSelector, disclosureSelector, inTranscript, visible} from '../../web/conversation.js'
 
 interface InterruptRow {call: string; batch: string; pending: boolean}
-interface Snapshot {rows: InterruptRow[]; expires: number}
+interface Session {
+  id: string
+  rows: InterruptRow[]
+  active: boolean
+  timer: number | undefined
+  due: number
+  request: AbortController | undefined
+}
 function interruptRows(value: unknown): InterruptRow[] | undefined {
   if (!Array.isArray(value)) return
   const rows = value.filter((row: unknown): row is InterruptRow => typeof row === 'object' && row !== null &&
@@ -14,18 +21,20 @@ export function mountInterruptControls() {
   const marker = 'data-dsh-general-interrupt'
   const seatKey = 'data-dsh-general-interrupt-seat'
   const toolSelector = ':is([data-program-call], [data-tool], [data-sample])'
-  const controls = new Map<string, ReturnType<typeof control>>()
-  const snapshots = new Map<string, Snapshot>()
-  const controller = new AbortController()
+  const toolDock = '[data-composer-dock]'
+  const controls = new Map<Session, Map<string, ReturnType<typeof control>>>()
+  const sessions = new Map<string, Session>()
+  const posts = new Set<AbortController>()
+  const floating = document.createElement('div')
+  floating.setAttribute(seatKey, 'floating')
   const style = document.createElement('style')
   style.textContent = `
     [${marker}] {
       appearance: none; box-sizing: border-box; display: inline-flex; align-items: center;
       justify-content: center; gap: 4px; flex: none; order: 3; margin-inline-start: auto;
-      block-size: min(24px, calc(24px + var(--dsh-content-font-delta, 0px)));
-      padding: 0 6px; border: 0; border-radius: var(--dsw-radius-sm, 6px);
+      min-block-size: 24px; padding: 0 6px; border: 0; border-radius: var(--dsw-radius-sm, 6px);
       font: inherit; font-size: var(--dsh-content-font-size-secondary, 13px);
-      line-height: 1; white-space: nowrap; color: var(--dsw-alias-label-tertiary, CanvasText);
+      line-height: 1; white-space: nowrap; color: var(--dsw-alias-label-secondary, CanvasText);
       background: transparent; cursor: pointer; touch-action: manipulation;
     }
     [${marker}]::before {
@@ -33,70 +42,136 @@ export function mountInterruptControls() {
       border: 1px solid currentColor; border-radius: 2px;
     }
     @media (hover: hover) {
-      [${marker}]:hover:not(:disabled) {
-        background: var(--dsw-alias-interactive-bg-hover, ButtonFace);
-        color: var(--dsw-alias-label-secondary, CanvasText);
-      }
+      [${marker}]:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, ButtonFace); }
     }
     [${marker}]:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active, ButtonFace); }
     [${marker}]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-    [data-dsh-general-interrupt-seat] { display: flex; justify-content: flex-end; padding-inline: 8px; }
+    [${marker}]:disabled { opacity: .5; cursor: default; }
     :is([data-disclosure-header], [data-sample]):has(> [${marker}]) { display: flex; align-items: center; }
     [data-disclosure-header]:has(> [${marker}]) > [data-disclosure-row] { flex: 1 1 0; min-inline-size: 0; }
-    [${marker}]:disabled { opacity: .4; cursor: default; }
+    [${seatKey}] { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; box-sizing: border-box; }
+    [${seatKey}] > [${marker}] {
+      margin: 0; padding: 0 10px; min-block-size: 36px;
+      border: 1px solid var(--dsw-alias-interactive-bg-active, ButtonBorder);
+      background: var(--dsw-alias-surface-primary, Canvas);
+    }
+    [${seatKey}="floating"] {
+      position: fixed; z-index: 1000; padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) 8px;
+      pointer-events: none;
+    }
+    [${seatKey}="floating"] > [${marker}] { pointer-events: auto; }
   `
   document.head.append(style)
   const url = () => new URL('api/dsh-general-enhancements/tool-interrupt', document.baseURI)
-  const zh = () => (document.documentElement.lang || navigator.language).startsWith('zh')
-  let timer: number | undefined
-  let due = Infinity
+  const zh = () => (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh')
+  const viewport = window.visualViewport
   let frame: number | undefined
-  let busy = false
   let dead = false
 
-  function candidates(chat: Element) {
-    const found = new Map<string, {header: Element; priority: number}>()
-    for (const row of chat.querySelectorAll(toolSelector)) {
-      const root = row.closest(callSelector)
-      const call = root?.getAttribute('data-chat-call-id')
-      if (!call || !visible(row) || !inTranscript(row, chat) ||
-          row.closest('[data-current-subcall], [data-subcalls], [data-turn-tail], [data-chat-turn-spacer]')) continue
-      const header = [...row.querySelectorAll('[data-disclosure-header]')].find(node =>
-        node.closest(callSelector) === root && node.closest(toolSelector) === row && visible(node)) ??
-        (row.hasAttribute('data-sample') ? row : undefined)
-      if (!header) continue
-      // The host decides which tools are running. DSH can recycle a header or
-      // change its data-state before the batch actually finishes.
-      const priority = (row.hasAttribute('data-program-call') ? 4 : row.hasAttribute('data-tool') ? 2 : 0) +
-        Number(row.getAttribute('data-state') === 'running')
-      if (priority > (found.get(call)?.priority ?? -1)) found.set(call, {header, priority})
+  function conversations() {
+    const chats = activeConversations()
+    if (!chats.size && !document.hidden) {
+      // During the initial/return transition, the visible conversation already
+      // has a session ID, even when its composer and transcript are still hidden.
+      for (const chat of document.querySelectorAll(chatSelector)) {
+        const id = chat.getAttribute(chatKey)
+        if (id && !chats.has(id) && visible(chat)) chats.set(id, chat)
+      }
+    }
+    return chats
+  }
+
+  type View = ReturnType<typeof bounds>
+  function bounds() {
+    const left = viewport?.offsetLeft ?? 0
+    const top = viewport?.offsetTop ?? 0
+    return {left, top, right:left + (viewport?.width ?? document.documentElement.clientWidth),
+      bottom:top + (viewport?.height ?? document.documentElement.clientHeight)}
+  }
+
+  function intersects(node: Element, view: View) {
+    const {left, top, right, bottom, width} = node.getBoundingClientRect()
+    // A freshly remounted header can have zero height until its items are inserted.
+    return width > 0 && right > view.left && bottom >= view.top && left < view.right && top < view.bottom
+  }
+
+  function reachable(button: HTMLButtonElement, view: View) {
+    if (!visible(button)) return false
+    if (button.checkVisibility) {
+      if (!button.checkVisibility({opacityProperty:true})) return false
+    } else for (let node: Element | null = button; node; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === '0') return false
+    }
+    const {left, top, right, bottom, width, height} = button.getBoundingClientRect()
+    if (!width || !height || left < view.left || top < view.top || right > view.right || bottom > view.bottom) return false
+    // Rects alone count content clipped by the scroller or covered by a sticky
+    // composer. Test the center and the inner edges of the actual tap target.
+    for (const [x, y] of [[left + width / 2, top + height / 2], [left + 4, top + 4], [right - 4, bottom - 4]] as const) {
+      if (!button.contains(document.elementFromPoint(x, y))) return false
+    }
+    return true
+  }
+
+  interface Anchor {header: Element; priority: number}
+  function candidates(chat: Element, running: Set<string>, view: View) {
+    const found = new Map<string, Anchor[]>()
+    if (!running.size) return found
+    for (const root of chat.querySelectorAll(callSelector)) {
+      const call = root.getAttribute('data-chat-call-id')
+      if (!call || !running.has(call) || !inTranscript(root, chat) ||
+          root.closest('[data-current-subcall], [data-subcalls]')) continue
+      for (const row of root.querySelectorAll(toolSelector)) {
+        if (row.closest(callSelector) !== root || row.closest('[data-current-subcall], [data-subcalls]') || !visible(row)) continue
+        const header = row.hasAttribute('data-sample') ? row : [...row.querySelectorAll(disclosureSelector)].find(node =>
+          node.closest(toolSelector) === row && node.closest(callSelector) === root && visible(node))
+        if (!header || !intersects(header, view)) continue
+        const priority = (row.hasAttribute('data-program-call') ? 4 : row.hasAttribute('data-tool') ? 2 : 0) +
+          Number(row.getAttribute('data-state') === 'running')
+        const anchors = found.get(call) ?? []
+        anchors.push({header, priority})
+        found.set(call, anchors)
+      }
     }
     return found
   }
 
-  function fallback(chat: Element) {
-    const preferred = chat.querySelector('[data-composer-dock]')
-    const parent = preferred && visible(preferred) ? preferred : chat
-    let seat = parent.querySelector(':scope > [' + seatKey + ']')
-    if (!seat) {
-      seat = document.createElement('div')
-      seat.setAttribute(seatKey, '')
-      if (parent === chat) parent.prepend(seat)
-      else parent.append(seat)
+  function place(button: HTMLButtonElement, anchors: Anchor[], chat: Element, view: View) {
+    const focused = document.activeElement === button
+    const inline = anchors.sort((a, b) => b.priority - a.priority).some(({header}) => {
+      if (button.parentElement !== header) header.append(button)
+      return reachable(button, view)
+    })
+    if (!inline) {
+      const dock = [...chat.querySelectorAll(toolDock)].find(node => node.closest(chatSelector) === chat && visible(node))
+      if (dock) {
+        let seat = dock.querySelector(':scope > [' + seatKey + ']')
+        if (!seat) {
+          seat = document.createElement('div')
+          seat.setAttribute(seatKey, 'dock')
+          dock.append(seat)
+        }
+        if (button.parentElement !== seat) seat.append(button)
+      }
+      if (!dock || !reachable(button, view)) {
+        floating.style.bottom = Math.max(0, document.documentElement.clientHeight - view.bottom) + 'px'
+        floating.style.right = Math.max(0, document.documentElement.clientWidth - view.right) + 'px'
+        floating.style.maxWidth = Math.max(0, view.right - view.left) + 'px'
+        if (!floating.isConnected) document.body.append(floating)
+        if (button.parentElement !== floating) floating.append(button)
+      }
     }
-    return seat
+    if (focused && document.activeElement !== button) button.focus({preventScroll:true})
   }
 
-  function control(session: string, batch: string) {
+  function control(state: Session, batch: string) {
     const button = document.createElement('button')
     button.type = 'button'
     button.setAttribute(marker, '')
     let posting = false
-    let accepted = false
     let pending = false
     let failed = false
     function paint() {
-      button.disabled = posting || accepted || pending
+      button.disabled = posting || pending
       const label = button.disabled ? (zh() ? '终止中…' : 'Interrupting…')
         : failed ? (zh() ? '终止失败，重试' : 'Retry interrupt')
         : (zh() ? '终止' : 'Interrupt')
@@ -107,131 +182,184 @@ export function mountInterruptControls() {
     button.addEventListener('click', async event => {
       event.preventDefault()
       event.stopPropagation()
-      if (button.disabled || dead) return
+      if (button.disabled || !state.active || dead) return
       posting = true
       failed = false
       paint()
+      const request = new AbortController()
+      posts.add(request)
+      const timeout = window.setTimeout(() => request.abort(), 12_000)
       try {
-        const response = await fetch(url(), {method:'POST', cache:'no-store', signal:controller.signal,
-          headers:{'Content-Type':'application/json'}, body:JSON.stringify({session,batch})})
-        accepted = response.ok
-        failed = !response.ok && response.status !== 409
-        if (response.status === 409) {
-          const snapshot = snapshots.get(session)
-          if (snapshot) snapshot.rows = snapshot.rows.filter(row => row.batch !== batch)
+        const response = await fetch(url(), {method:'POST', cache:'no-store', signal:request.signal,
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify({session:state.id,batch})})
+        if (response.status === 409) state.rows = state.rows.filter(row => row.batch !== batch)
+        else if (response.ok) {
+          pending = true
+          state.rows = state.rows.map(row => row.batch === batch ? {...row, pending:true} : row)
+        } else {
+          failed = true
+          if (response.status === 503) {
+            pending = false
+            state.rows = state.rows.map(row => row.batch === batch ? {...row, pending:false} : row)
+          }
         }
       } catch { failed = true }
       finally {
+        window.clearTimeout(timeout)
+        posts.delete(request)
         posting = false
-        if (!dead) { paint(); renderSoon(); schedule(0) }
+        if (!dead) {
+          paint()
+          // Discard a poll started before the stop reply, then revalidate.
+          clearPoll(state)
+          schedule(state, 0)
+          renderSoon()
+        }
       }
     })
     return {button, update(next: boolean) { pending = next; paint() }}
   }
 
+  function clearPoll(state: Session) {
+    window.clearTimeout(state.timer)
+    state.timer = undefined
+    state.due = Infinity
+    state.request?.abort()
+    state.request = undefined
+  }
+
+  function schedule(state: Session, delay: number) {
+    if (dead || !state.active || document.hidden || state.request) return
+    const due = performance.now() + delay
+    if (state.due <= due) return
+    window.clearTimeout(state.timer)
+    state.due = due
+    state.timer = window.setTimeout(() => { void poll(state) }, delay)
+  }
+
+  async function poll(state: Session) {
+    state.timer = undefined
+    state.due = Infinity
+    if (dead || !state.active || document.hidden) return
+    const request = state.request = new AbortController()
+    const timeout = window.setTimeout(() => request.abort(), 2500)
+    try {
+      const endpoint = url()
+      endpoint.searchParams.set('session', state.id)
+      const result = await fetch(endpoint, {cache:'no-store', signal:request.signal})
+      const rows = result.ok ? interruptRows(await result.json())
+        : [401,403,404].includes(result.status) ? [] : undefined
+      if (rows && state.request === request && !request.signal.aborted) state.rows = rows
+    } catch { /* A transport failure does not settle a running tool. */ }
+    finally {
+      window.clearTimeout(timeout)
+      if (state.request === request) {
+        state.request = undefined
+        renderSoon()
+        schedule(state, state.rows.length ? 400 : 1000)
+      }
+    }
+  }
+
   function render() {
     frame = undefined
-    if (dead) return
-    const placed = new Set<string>()
-    for (const [session, chat] of activeConversations()) {
-      const snapshot = snapshots.get(session)
-      if (!snapshot || snapshot.expires < performance.now() || !snapshot.rows.length) continue
-      const anchors = candidates(chat)
-      // One control per host batch, preferring the outer PTC header, then any
-      // remaining visible sibling; keep a composer action when all are folded.
-      const batches = new Map<string, {row: InterruptRow; anchor?: Element; priority: number}>()
-      for (const row of snapshot.rows) {
-        const target = anchors.get(row.call)
-        const priority = target?.priority ?? -1
-        if (priority > (batches.get(row.batch)?.priority ?? -2))
-          batches.set(row.batch, {row, anchor: target?.header, priority})
-      }
-      for (const [batch, {row, anchor}] of batches) {
-        const key = JSON.stringify([session, batch])
-        const parent = anchor ?? fallback(chat)
-        placed.add(key)
-        let entry = controls.get(key)
-        if (!entry) controls.set(key, entry = control(session, batch))
-        entry.update(row.pending)
-        if (entry.button.parentElement !== parent) parent.append(entry.button)
-      }
+    if (dead || document.hidden) return
+    const chats = conversations()
+    for (const [id, state] of sessions) if (!chats.has(id)) {
+      state.active = false
+      clearPoll(state)
+      for (const entry of controls.get(state)?.values() ?? []) entry.button.remove()
+      controls.delete(state)
+      if (!state.rows.length) sessions.delete(id)
     }
-    for (const [key, entry] of controls) if (!placed.has(key)) {
-      entry.button.remove()
-      controls.delete(key)
+    const view = bounds()
+    for (const [id, chat] of chats) {
+      let state = sessions.get(id)
+      if (!state) sessions.set(id, state = {id, rows:[], active:false, timer:undefined, due:Infinity, request:undefined})
+      if (!state.active) {
+        state.active = true
+        schedule(state, 0)
+      }
+      const entries = controls.get(state) ?? new Map<string, ReturnType<typeof control>>()
+      const batches = new Map<string, {pending: boolean; anchors: Anchor[]}>()
+      const anchors = candidates(chat, new Set(state.rows.map(row => row.call)), view)
+      for (const row of state.rows) {
+        let batch = batches.get(row.batch)
+        if (!batch) batches.set(row.batch, batch = {pending:row.pending, anchors:[]})
+        batch.anchors.push(...(anchors.get(row.call) ?? []))
+      }
+      for (const [batch, entry] of entries) if (!batches.has(batch)) {
+        entry.button.remove()
+        entries.delete(batch)
+      }
+      for (const [batch, {pending, anchors}] of batches) {
+        let entry = entries.get(batch)
+        if (!entry) entries.set(batch, entry = control(state, batch))
+        entry.update(pending)
+        place(entry.button, anchors, chat, view)
+      }
+      if (entries.size) controls.set(state, entries)
+      else controls.delete(state)
     }
+    // Keep a bounded cache on navigation. Remounting a recently viewed session
+    // can restore the same live batch before its next successful poll.
+    const offscreen = [...sessions.values()].filter(state => !state.active)
+    for (const state of offscreen.slice(0, Math.max(0, offscreen.length - 32))) sessions.delete(state.id)
     document.querySelectorAll('[' + seatKey + ']:empty').forEach(seat => seat.remove())
   }
 
   function renderSoon() {
-    if (!dead && frame === undefined) frame = window.requestAnimationFrame(render)
-  }
-  async function tick() {
-    timer = undefined
-    due = Infinity
-    if (dead || busy) return
-    busy = true
-    try {
-      const active = activeConversations()
-      for (const id of snapshots.keys()) if (!active.has(id)) snapshots.delete(id)
-      await Promise.all([...active.keys()].slice(0, 8).map(async session => {
-        const request = url()
-        request.searchParams.set('session', session)
-        try {
-          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2500)])
-          const result = await fetch(request, {cache:'no-store', signal})
-          const rows = result.ok ? interruptRows(await result.json())
-            : result.status === 403 || result.status === 404 ? [] : undefined
-          // Keep the last good state across an isolated timeout, 5xx or invalid body.
-          if (rows && !dead) snapshots.set(session, {rows, expires: performance.now() + 5500})
-        } catch { /* A poll failure does not settle a running tool. */ }
-      }))
-    } finally {
-      busy = false
-      renderSoon()
-      const live = [...snapshots.values()].some(snapshot => snapshot.rows.length)
-      if (!document.hidden && activeConversations().size) schedule(live ? 400 : 1000)
-    }
+    if (!dead && !document.hidden && frame === undefined) frame = window.requestAnimationFrame(render)
   }
 
-  function schedule(delay = 60) {
-    if (dead || busy || document.hidden) return
-    const next = performance.now() + delay
-    if (due <= next) return
-    if (timer !== undefined) window.clearTimeout(timer)
-    due = next
-    timer = window.setTimeout(tick, delay)
-  }
-  const toolRow = toolSelector + ', ' + callSelector + ', ' + chatSelector + ', [data-composer-dock], [data-disclosure-header]'
+  const structural = [toolSelector, callSelector, chatSelector, toolDock, disclosureSelector].join(',')
   const observe = new MutationObserver(changes => {
     if (!changes.some(change => change.type === 'attributes'
-      ? change.target instanceof Element && (change.target.matches(toolRow) || change.target.querySelector(toolRow))
+      ? change.target instanceof Element && !change.target.hasAttribute(seatKey) &&
+        (change.target.closest(chatSelector) || change.target.querySelector(structural))
       : [...change.addedNodes, ...change.removedNodes].some(node =>
-        node instanceof Element && (node.matches(toolRow) || node.querySelector(toolRow))))) return
+        node instanceof Element && (node.matches(structural) || node.querySelector(structural) ||
+          (!node.isConnected && node.hasAttribute(marker)))))) return
     renderSoon()
-    schedule()
+    // A native running row can advance an idle poll. Layout-only changes (e.g.
+    // animated metrics) should never increase the request rate.
+    const running = toolSelector + '[data-state="running"]'
+    const starting = changes.some(change => change.attributeName === 'data-state'
+      ? change.target instanceof Element && change.target.matches(running)
+      : [...change.addedNodes].some(node => node instanceof Element && (node.matches(running) || node.querySelector(running))))
+    if (starting) for (const state of sessions.values()) if (!state.rows.length) schedule(state, 60)
   })
   observe.observe(document.documentElement, {subtree:true, attributes:true, childList:true,
-    attributeFilter:['data-state','hidden','aria-hidden','inert','data-content-phase','data-chat-motion',
-      'data-turn-process-hidden','data-chat-call-id',chatKey]})
+    attributeFilter:['data-state','hidden','aria-hidden','inert','class','style','open','lang','data-content-phase','data-chat-motion',
+      'data-turn-process-hidden','data-turn-process-inline','data-chat-call-id',chatKey]})
   function visibilityChanged() {
     if (document.hidden) {
       if (frame !== undefined) window.cancelAnimationFrame(frame)
-      render()
-    } else { renderSoon(); schedule(0) }
+      frame = undefined
+      for (const state of sessions.values()) clearPoll(state)
+    } else {
+      renderSoon()
+      for (const state of sessions.values()) schedule(state, 0)
+    }
   }
   document.addEventListener('visibilitychange', visibilityChanged)
+  window.addEventListener('scroll', renderSoon, {capture:true, passive:true})
   window.addEventListener('resize', renderSoon)
-  schedule()
+  viewport?.addEventListener('scroll', renderSoon)
+  viewport?.addEventListener('resize', renderSoon)
+  renderSoon()
   return () => {
     dead = true
     observe.disconnect()
-    controller.abort()
-    if (timer !== undefined) window.clearTimeout(timer)
     if (frame !== undefined) window.cancelAnimationFrame(frame)
+    for (const state of sessions.values()) clearPoll(state)
+    for (const request of posts) request.abort()
     document.removeEventListener('visibilitychange', visibilityChanged)
+    window.removeEventListener('scroll', renderSoon, true)
     window.removeEventListener('resize', renderSoon)
-    for (const entry of controls.values()) entry.button.remove()
+    viewport?.removeEventListener('scroll', renderSoon)
+    viewport?.removeEventListener('resize', renderSoon)
+    for (const entries of controls.values()) for (const entry of entries.values()) entry.button.remove()
     document.querySelectorAll('[' + seatKey + ']').forEach(seat => seat.remove())
     style.remove()
   }

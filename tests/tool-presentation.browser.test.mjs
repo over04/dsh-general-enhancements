@@ -108,7 +108,10 @@ test('Tool summaries, previews and elapsed time coexist in DSH Web',{timeout:150
         await duration.waitFor({state:'visible'})
         const live=await duration.textContent()
         await page.waitForFunction(({s,live})=>document.querySelector('[data-chat-call-id="toolu_ui_bash"] '+s)?.textContent!==live,{s:sel.duration,live})
-        assert.equal(await bash.locator('[data-dsh-general-interrupt]').count(),1)
+        // Placement can move to the composer when the transcript clips the card.
+        const interrupt = page.locator('[data-dsh-general-interrupt]:visible')
+        await interrupt.waitFor()
+        assert.equal(await interrupt.count(),1)
         const tokens = bash.locator('[data-dsh-general-output-tokens="tool"]')
         await tokens.filter({hasText:/^≈[1-9]/}).waitFor({state:'visible'})
         await page.getByText('Presentation fixture finished.',{exact:true}).waitFor({state:'visible'})

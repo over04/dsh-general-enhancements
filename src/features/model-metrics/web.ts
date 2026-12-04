@@ -5,6 +5,7 @@ interface Reading {
   total: number
   shown: number
   paintedAt?: number
+  targetAt?: number
 }
 interface RequestReading {
   id: number
@@ -20,6 +21,7 @@ interface Meter {
   step: number
   allow: boolean
   toolId?: string
+  committedToolId?: string
   wire?: RequestReading
   output?: TokenReading
   counters: Map<string, Reading>
@@ -123,6 +125,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   let dead = false
   let mountedLabels = new Set<HTMLSpanElement>()
   const painting = new Map<HTMLSpanElement, PaintJob>()
+  const labels = new WeakMap<Reading, HTMLSpanElement>()
   const format = (bytes: number) => bytes < 1000 ? Math.floor(bytes) + ' B' : (Math.floor(bytes / 100) / 10).toFixed(1) + ' KB'
 
   const stepKey = (turn: number, step: number) => '14:assistant-step' + turn + ':' + step
@@ -171,8 +174,8 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   function rememberTool(record: SessionRecord, {turn, step, callId}: DshToolEventData) {
     if (typeof turn !== 'number' || typeof step !== 'number' || !callId) return false
     const meter = record.meters.get(stepKey(turn, step))
-    if (!meter || meter.toolId) return false
-    meter.toolId = callId
+    if (!meter || meter.committedToolId) return false
+    meter.committedToolId = callId
     return true
   }
 
@@ -197,7 +200,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     }
     // A tool-only request may have committed its tool call while we were away.
     // Recover its exact owner from the step-tagged event, not the rendered order.
-    if ([...record.meters.values()].some(meter => meter.paused && !meter.toolId)) {
+    if ([...record.meters.values()].some(meter => !meter.committedToolId)) {
       for (const {event} of entries) if (event.type === 'tool/call') rememberTool(record, event.data)
     }
     // A request that we were already measuring can finish while its view is
@@ -271,6 +274,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
           meter.wire = undefined
           meter.counters.clear()
           meter.toolId = undefined
+          meter.committedToolId = undefined
           meter.allow = true
           meter.nativeEnded = undefined
         }
@@ -285,6 +289,12 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       changed = true
     }
     if (changed) schedule()
+  }
+
+  function addBytes(reading: Reading, total: number) {
+    if (total <= reading.total) return
+    reading.total = total
+    reading.targetAt = performance.now()
   }
 
   async function poll(record: SessionRecord, meter: Meter, controller: AbortController) {
@@ -310,8 +320,8 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         const reading = meter.wire?.id === sample.id ? meter.wire : {
           id: sample.id, attempt: sample.attempt, up: newReading(), down: newReading(), uploadEnded: false, ended: false,
         }
-        reading.up.total = Math.max(reading.up.total, sample.sent)
-        reading.down.total = Math.max(reading.down.total, sample.bytes)
+        addBytes(reading.up, sample.sent)
+        addBytes(reading.down, sample.bytes)
         reading.uploadEnded ||= sample.uploadEnded || sample.ended
         reading.ended ||= sample.ended
         meter.wire = reading
@@ -339,7 +349,10 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       const remaining = reading.total - reading.shown
       const unit = reading.shown < 1000 ? 1 : 10 ** (Math.floor(Math.log10(reading.shown)) - 1)
       const change = Math.max(Math.abs(remaining) * -Math.expm1(-dt / 200), unit * dt / 24)
-      reading.shown += Math.abs(remaining) <= change ? remaining : Math.sign(remaining) * change
+      // Even after missed animation frames, a paused byte stream should stop
+      // moving within a bounded time after its last observed increase.
+      const caughtUp = reading.targetAt !== undefined && now - reading.targetAt >= 650
+      reading.shown = caughtUp || Math.abs(remaining) <= change ? reading.total : reading.shown + Math.sign(remaining) * change
       const text = format(reading.shown)
       if (label.textContent !== text) label.textContent = text
       if (reading.shown === reading.total) {
@@ -365,15 +378,18 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   function decorate(anchor: Element, attr: string, kind: string, reading: Reading, title: string,
     format: PaintJob['format'], desired: Set<HTMLSpanElement>) {
     const seat = metricSeat(anchor)
-    let label = seat.querySelector<HTMLSpanElement>(':scope > [' + attr + ']')
+    // The reading owns its label. Native seats can be replaced, or reused
+    // for a different request, during a transcript transition.
+    let label = labels.get(reading)
     if (!label) {
       label = document.createElement('span')
-      seat.append(label)
+      labels.set(reading, label)
     }
     if (label.getAttribute(attr) !== kind) label.setAttribute(attr, kind)
     if (label.title !== title) label.title = title
     const text = format(reading.shown)
     if (label.textContent !== text) label.textContent = text
+    if (label.parentElement !== seat) seat.append(label)
     if (reading.shown !== reading.total) {
       painting.set(label, {reading, format})
       if (animation === null) animation = window.requestAnimationFrame(paintFrame)
@@ -444,25 +460,27 @@ export function mountModelMetrics(sessions: DshToolSessions) {
           ':scope > :not(' + metaSelector + ', [data-slot="conversation.chat.node"]:empty)',
         )) responses.set(key, node)
       }
-      const tools = new Map<string, Element | null>()
+      const tools = new Map<string, Array<{header: Element; turn: string | null}>>()
       for (const node of chat.querySelectorAll(callSelector)) {
-        if (!inTranscript(node, chat)) continue
+        if (!inTranscript(node, chat) || !visible(node) || node.closest('[data-subcalls], [data-current-subcall]')) continue
         const id = node.getAttribute('data-chat-call-id')
         if (!id) continue
-        // A duplicated call id (even on a folded row) is not a safe anchor.
         const owned = (header: Element) => header.closest(callSelector) === node && visible(header)
-        const header = !tools.has(id) && visible(node) ?
-          [...node.querySelectorAll('[data-program-call] [data-disclosure-header], [data-disclosure-header]')].find(owned)
-          ?? [...node.querySelectorAll('[data-sample][data-state]')].find(owned) : undefined
-        tools.set(id, header ?? null)
+        const header = [...node.querySelectorAll('[data-program-call] [data-disclosure-header], [data-disclosure-header]')].find(owned)
+          ?? [...node.querySelectorAll('[data-sample][data-state]')].find(owned)
+        if (!header) continue
+        const candidates = tools.get(id) ?? []
+        candidates.push({header, turn:node.closest('[data-chat-turn]')?.getAttribute('data-chat-turn') ?? null})
+        tools.set(id, candidates)
       }
       for (const meter of record.meters.values()) {
         const header = reasoning.get(meter.key)
         const response = responses.get(meter.key)
         const toolAt = (id: string) => {
-          const tool = tools.get(id)
-          const turn = tool?.closest('[data-chat-turn]')?.getAttribute('data-chat-turn')
-          return turn == null || turn === String(meter.turn) ? tool : undefined
+          const candidates = tools.get(id) ?? []
+          const exact = candidates.filter(tool => tool.turn === String(meter.turn))
+          const matching = exact.length ? exact : candidates.filter(tool => tool.turn === null)
+          return matching.length === 1 ? matching[0]?.header : undefined
         }
         if (meter.output) {
           if (header) token(header, meter, 'reasoning', 'reasoning', meter.output.reasoning, desired)
@@ -474,7 +492,8 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         }
         const item = meter.wire
         // An unrendered step never claims another request's transcript row.
-        const anchor = header ?? response ?? (meter.toolId ? toolAt(meter.toolId) : undefined)
+        const toolId = meter.committedToolId ?? meter.toolId
+        const anchor = header ?? response ?? (toolId ? toolAt(toolId) : undefined)
         if (!item || !anchor) continue
         const settled = item.ended || meter.stopped || (!meter.controller && meter.nativeEnded !== undefined)
         for (const [attr, arrow, reading, done] of [

@@ -81,6 +81,7 @@ for (const layout of ['mobile','desktop']) test(layout + ': wire labels never le
     await emit('alpha', [1,2,3,4].map(n => step('step/start', n)))
     await responses
     await owns('#thinking [data-disclosure-header]',1)
+    const wire = await page.locator(bytes + marker(1)).elementHandle()
     const header = page.locator('#thinking [data-disclosure-header]')
     const count = header.locator('[data-dsh-general-output-tokens="reasoning"]')
     await count.waitFor()
@@ -119,17 +120,28 @@ for (const layout of ['mobile','desktop']) test(layout + ': wire labels never le
     await page.locator('#flow [data-chat-call-id="first"]').evaluate(node => node.setAttribute('hidden',''))
     await page.locator('#thinking').evaluate(node => node.setAttribute('data-chat-motion','collapse'))
     await owns('#answer > [data-dsh-general-request-meta]',1)
+    assert.equal(await wire.evaluate((node, selector) => node === document.querySelector(selector), bytes + marker(1)), true,
+      'the running request moves the existing reading, rather than replacing it')
     await all([1,2])
     await page.locator('#flow [data-chat-call-id="first"]').evaluate(node => node.removeAttribute('hidden'))
     await page.locator('#thinking').evaluate(node => node.removeAttribute('data-chat-motion'))
     await owns('#thinking [data-disclosure-header]',1)
     await all([1,2,3])
     await page.locator('#flow').evaluate((flow, html) => flow.insertAdjacentHTML('beforeend', '<div id="duplicate" hidden>' + html + '</div>'), call('first'))
-    await all([1,2])
+    await all([1,2,3]) // The native hidden copy must not disqualify a visible original.
+    await page.locator('#duplicate').evaluate(node => { node.hidden = false; node.dataset.chatTurn = '9' })
+    await all([1,2,3]) // A visible row with the same call id in another turn is not an owner.
+    await page.locator('#duplicate').evaluate(node => { node.dataset.chatTurn = '1' })
+    await page.locator('#flow [data-chat-call-id="first"]').first().evaluate(node => { node.dataset.chatTurn = '1' })
+    await all([1,2]) // Genuinely ambiguous visible rows must not borrow a reading.
     await page.locator('#duplicate').evaluate(node => node.remove())
     await owns('#flow [data-chat-call-id="first"] [data-disclosure-header]',3)
     await page.locator('#late-answer > p').evaluate(node => node.remove())
     await all([1,3]) // The plugin's previous meta row cannot keep an empty response alive.
+    await emit('alpha', [step('tool/call',3,{callId:'committed-first'}), step('tool/call',3,{callId:'second'})])
+    await page.locator('#flow [data-chat-call-id="first"]').evaluate(node => { node.dataset.chatCallId = 'committed-first' })
+    await owns('#flow [data-chat-call-id="committed-first"] [data-disclosure-header]',3)
+    await all([1,3]) // A committed call can replace its draft ID, but the next call must not steal it.
 
     await page.evaluate(() => window.setMetricsHidden(true))
     await all([])

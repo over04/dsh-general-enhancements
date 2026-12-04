@@ -53,6 +53,38 @@ test('One interrupt stops an agent batch, skips late calls and preserves its nex
   } finally {release();await dispose()}
 })
 
+test('Interrupt keeps reporting the outer call while only nested work is live', async () => {
+  let execute, route, finish
+  const dispose = mountToolInterrupt({
+    inject(){},
+    on(event,fn){if (event === 'tools/execute') execute = fn; return () => {}},
+    connection:{fetch:{register(value){route = value; return () => {}}}},
+  })
+  const agent = {session:{id:'nested-session'}}
+  const toolStep = {}
+  const signal = new AbortController().signal
+  const outer = {agent, toolStep, signal, name:'run_code', callId:'code'}
+  const nested = {agent, toolStep, signal, name:'bash', callId:'command', rootCallId:'code'}
+  const get = async () => (await route.fetch(new Request('http://localhost'+route.path+'?session=nested-session'))).json()
+  try {
+    const program = execute(outer, () => new Promise(resolve => { finish = resolve }))
+    const child = execute(nested, () => new Promise(resolve => nested.signal.addEventListener('abort', resolve, {once:true})))
+    const [running] = await get()
+    assert.equal(running.call, 'code')
+    assert.equal((await get()).length, 1, 'outer and child share one row')
+    finish({isError:false})
+    await program
+    assert.deepEqual(await get(), [running], 'the row survives after the outer execution exits')
+    const response = await route.fetch(new Request('http://localhost'+route.path,{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({session:'nested-session', batch:running.batch}),
+    }))
+    assert.equal(response.status, 202)
+    assert.equal((await child).error.info.code, 'TOOL_INTERRUPTED_BY_USER')
+    assert.deepEqual(await get(), [])
+  } finally { await dispose() }
+})
+
 test('SSH command group stops while an unrelated process remains live', {skip:process.platform!=='linux'}, async()=>{
   const {makeSshInterrupt}=await import('../../lib/ssh-interrupt.js')
   const {spawn}=await import('node:child_process')
