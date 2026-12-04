@@ -41,11 +41,15 @@ async function fixture(t, mode, html, api) {
 function reply(route, rows, status = 200) { return route.fulfill({status, json:rows}) }
 function one(call = 'first', batch = 'a', pending = false) {return [{call, batch, pending}]}
 
-for (const mode of ['desktop', 'mobile']) test(mode + ': interrupt survives poll failures and remounts of running batches', async t => {
+async function layout(page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+}
+
+for (const mode of ['desktop', 'mobile']) test(mode + ': the same outer call owns the button until it leaves the batch', async t => {
   const posts = []
   let getStatus = 200
   let rows = [...one(), ...one('second')]
-  const page = await fixture(t, mode, chat('active', call('first', ptc) + call('second', normal) + dock) +
+  const page = await fixture(t, mode, chat('active', call('first', normal) + call('second', ptc) + dock) +
     chat('other', call('first', normal), 'settling'), (route, session) => {
     if (route.request().method() === 'GET') return reply(route, session === 'active' ? rows : [], getStatus)
     posts.push(route.request().postDataJSON())
@@ -54,7 +58,8 @@ for (const mode of ['desktop', 'mobile']) test(mode + ': interrupt survives poll
   })
   const root = page.locator('[data-conversation-session="active"]')
   const button = root.locator(marker)
-  const header = root.locator('[data-program-call] > [data-disclosure-header]')
+  const header = root.locator('[data-chat-call-id="first"] [data-disclosure-header]')
+  const second = root.locator('[data-chat-call-id="second"] [data-program-call] > [data-disclosure-header]')
   await header.locator(marker).waitFor()
   const identity = await button.elementHandle()
   assert.equal(await page.locator(marker).count(), 1)
@@ -64,13 +69,27 @@ for (const mode of ['desktop', 'mobile']) test(mode + ': interrupt survives poll
   await header.evaluate(node => node.replaceWith(node.cloneNode(false)))
   await header.locator(marker).waitFor()
   assert.equal(await identity.evaluate((node, marker) => node === document.querySelector(marker), marker), true)
-  await root.locator('[data-chat-call-id="first"]').evaluate(node => { node.hidden = true })
-  await root.locator('[data-chat-call-id="second"] ' + marker).waitFor()
-  await root.locator('[data-chat-call-id="second"]').evaluate(node => { node.hidden = true })
-  const fallback = root.locator('[data-composer-dock] ' + marker)
-  await fallback.waitFor()
+  await header.evaluate(node => { node.hidden = true })
+  await layout(page)
+  assert.equal(await header.locator(marker).count(), 1, 'a hidden heading keeps ownership')
+  assert.equal(await header.locator(marker).isVisible(), false, 'mounting a button does not override native hidden state')
+  await header.evaluate(node => {
+    window.interruptTestHeading = node.cloneNode(false)
+    window.interruptTestHeading.hidden = false
+    node.remove()
+  })
+  await layout(page)
+  assert.equal(await page.locator(marker).count(), 0, 'a missing heading never borrows another mount point')
+  await root.locator('[data-chat-call-id="first"] [data-tool]').evaluate(node => node.append(window.interruptTestHeading))
+  await header.locator(marker).waitFor()
+  assert.equal(await identity.evaluate((node, marker) => node === document.querySelector(marker), marker), true)
+  getStatus = 200
+  rows = one('second')
+  const successor = second.locator(marker)
+  await successor.waitFor()
   assert.equal(await page.locator(marker).count(), 1)
-  await (mode === 'mobile' ? fallback.tap() : fallback.click())
+  assert.equal(await root.locator('[data-subcalls] ' + marker).count(), 0)
+  await (mode === 'mobile' ? successor.tap() : successor.click())
   assert.deepEqual(posts, [{session:'active', batch:'a'}])
   await page.waitForFunction(marker => document.querySelector(marker)?.disabled, marker)
   getStatus = 200
@@ -81,7 +100,7 @@ for (const mode of ['desktop', 'mobile']) test(mode + ': interrupt survives poll
 })
 
 
-for (const mode of ['desktop', 'mobile']) test(mode + ': clipped, recycled and offscreen controls stay tappable', async t => {
+for (const mode of ['desktop', 'mobile']) test(mode + ': a narrow, covered or offscreen run_code keeps its own heading', async t => {
   const posts = []
   let stopped = false
   const page = await fixture(t, mode, chat('active',
@@ -93,34 +112,56 @@ for (const mode of ['desktop', 'mobile']) test(mode + ': clipped, recycled and o
     return reply(route, {state:'stopping'}, 202)
   })
   const header = page.locator('[data-program-call] > [data-disclosure-header]')
-  const button = page.locator(marker)
-  const dockButton = page.locator('[data-composer-dock] ' + marker)
-  const floatingButton = page.locator(seat.replace(']', '="floating"]') + ' ' + marker)
-  await header.locator(marker).waitFor()
-  await header.locator(marker).evaluate(node => node.remove())
-  await header.locator(marker).waitFor()
+  const button = header.locator(marker)
+  async function assertHeadingOnly() {
+    await layout(page)
+    assert.equal(await button.count(), 1)
+    assert.equal(await page.locator(marker).count(), 1)
+    assert.equal(await page.locator(seat).count(), 0)
+  }
+  await button.waitFor()
+  await button.evaluate(node => node.remove())
+  await button.waitFor()
+  await page.locator('[data-subcalls]').evaluate(node => { node.hidden = true })
+  await assertHeadingOnly()
   await header.evaluate(node => {
-    node.parentElement.style.cssText = 'width:40px;overflow:hidden'
-    node.style.width = '200px'
+    node.style.cssText = 'width:160px;overflow:hidden'
+    const title = node.querySelector('[data-disclosure-row]')
+    title.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+    title.textContent = 'A very long title that must not push the interrupt button outside the card'
+    const metrics = document.createElement('span')
+    metrics.setAttribute('data-dsh-general-tool-duration', '')
+    metrics.style.whiteSpace = 'nowrap'
+    metrics.textContent = 'Long secondary metric that also needs to fit'
+    node.append(metrics)
   })
-  await dockButton.waitFor()
-  await header.evaluate(node => { node.removeAttribute('style'); node.parentElement.removeAttribute('style') })
-  await header.locator(marker).waitFor()
-  await header.evaluate(node => { node.parentElement.style.opacity = '0' })
-  await dockButton.waitFor()
-  await header.evaluate(node => { node.parentElement.removeAttribute('style') })
-  await header.locator(marker).waitFor()
+  await assertHeadingOnly()
+  const headingBox = await header.boundingBox()
+  const buttonBox = await button.boundingBox()
+  assert.ok(Math.abs(buttonBox.x + buttonBox.width - headingBox.x - headingBox.width) < 2)
+  const hit = () => button.evaluate(el => {
+    const {x,y,width,height} = el.getBoundingClientRect()
+    return document.elementFromPoint(x + width / 2, y + height / 2)
+      ?.closest('[data-dsh-general-interrupt], #cover')?.id
+  })
+  assert.equal(await hit(), '', 'the button remains clickable in a narrow heading')
+  await button.evaluate(el => {
+    const {x,y,width,height} = el.getBoundingClientRect()
+    const cover = document.createElement('div')
+    cover.id = 'cover'
+    cover.style.cssText = 'position:fixed;z-index:10;left:' + x + 'px;top:' + y + 'px;width:' + width + 'px;height:' + height + 'px'
+    document.body.append(cover)
+  })
+  await assertHeadingOnly()
+  assert.equal(await hit(), 'cover', 'the button stays mounted even when another element intercepts clicks')
+  await page.locator('#cover').evaluate(node => node.remove())
   await page.locator('#scroller').evaluate(node => { node.scrollTop = 250 })
-  await dockButton.waitFor()
-  await page.locator('[data-composer-dock]').evaluate(node => { node.style.display = 'none' })
-  await floatingButton.waitFor()
-  const box = await floatingButton.boundingBox()
-  assert.ok(box && box.height >= 36 && box.width >= 36)
-  assert.equal(await button.count(), 1)
-  await (mode === 'mobile' ? floatingButton.tap() : floatingButton.click())
+  await assertHeadingOnly()
+  assert.equal(await hit(), undefined)
+  await page.locator('#scroller').evaluate(node => { node.scrollTop = 0 })
+  await (mode === 'mobile' ? button.tap() : button.click())
   assert.deepEqual(posts, [{session:'active', batch:'a'}])
   await button.waitFor({state:'detached'})
-  assert.equal(await page.locator(seat).count(), 0)
 })
 
 test('interrupt survives a long outage, an invalid response and a background/return transition', async t => {
@@ -177,11 +218,16 @@ test('visible conversations poll independently and only their own matching batch
     assert.ok(!requested.includes('transitioning'))
     await page.locator('[data-conversation-session="fast"]').evaluate(chat => { chat.hidden = true })
     await page.locator(marker).waitFor({state:'detached'})
-    await page.locator('[data-conversation-session="fast"]').evaluate(chat => {
+    const fast = page.locator('[data-conversation-session="fast"]')
+    await fast.evaluate(chat => {
       chat.hidden = false
-      chat.querySelector('[data-chat-call-id]').remove()
+      window.interruptTestCall = chat.querySelector('[data-chat-call-id]')
+      window.interruptTestCall.remove()
     })
-    await page.locator('[data-conversation-session="fast"] [data-composer-dock] ' + marker).waitFor()
+    await layout(page)
+    assert.equal(await page.locator(marker).count(), 0)
+    await fast.evaluate(chat => chat.prepend(window.interruptTestCall))
+    await fast.locator('[data-disclosure-header] > ' + marker).waitFor()
   } finally { completeSlow() }
 })
 
