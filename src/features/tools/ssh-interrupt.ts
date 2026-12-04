@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { object } from './contracts.js'
+import { object } from '../../shared/host.js'
 
 export interface SshResult {
   success: boolean

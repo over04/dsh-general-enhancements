@@ -1,8 +1,8 @@
-import {mountComposer} from './features/composer.js'
-import {mountPageRefresh} from './features/page-refresh.js'
-import {mountModelMetrics} from './features/model-metrics.js'
-import {mountInterruptControls} from './features/tools/interrupt-controls.js'
-import {mountSteeringDock, type SlotService, type ReactApi} from './features/steering-dock.js'
+import {mountComposer} from '../features/composer/web.js'
+import {mountPageRefresh} from '../features/page-refresh/web.js'
+import {mountModelMetrics} from '../features/model-metrics/web.js'
+import {mountInterruptControls} from '../features/tools/interrupt-web.js'
+import {mountSteeringDock, type SlotService, type ReactApi} from '../features/steering-dock/web.js'
 declare global {
   interface DshBrowserModules {react: ReactApi}
 }

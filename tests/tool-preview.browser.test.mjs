@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 import { devices, webkit } from 'playwright-core'
 
 test('collapsed previews use only recorded output, follow native disclosure and stay in their session', async () => {
-  const browser = await webkit.launch()
+  const browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
   try {
     const page = await browser.newPage(devices['iPhone 13'])
     await page.setContent(`

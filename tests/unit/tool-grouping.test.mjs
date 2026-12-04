@@ -4,7 +4,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 let grouping
-vm.runInNewContext(readFileSync(new URL('../lib/client.toolgroup.js', import.meta.url), 'utf8'), {
+vm.runInNewContext(readFileSync(new URL('../../lib/client.toolgroup.js', import.meta.url), 'utf8'), {
   window: {__ModuleLoader__: {load: definition => {
     assert.equal(definition.id, 'dsh-general-enhancements')
     assert.equal(definition.chunk, 'client.toolgroup.js')

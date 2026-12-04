@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mountToolDeadline, resolveToolTimeout } from '../lib/tool-deadline.js'
+import { mountToolDeadline, resolveToolTimeout } from '../../lib/tool-deadline.js'
 
 const schema = (name, property) => ({name,parameters:{type:'object',properties:{timeoutMs:{type:'number'},[property]:{type:'string'}}}})
 const bash = schema('bash','command')

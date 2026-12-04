@@ -1,4 +1,4 @@
-import {object, validId, type Execution, type HostScope, type ToolSchema} from './contracts.js'
+import {object, validId, type Execution, type HostScope, type ToolSchema} from '../../shared/host.js'
 
 type LookupName = 'jobs' | 'ptcRuntime' | 'shell'
 interface DeadlineRow { callId: string; startedAt: number; timeoutMs: number }

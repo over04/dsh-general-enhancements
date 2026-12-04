@@ -31,7 +31,7 @@ async function boot(child, exit) {
     return await Promise.race([
       exit.then(({ code }) => { throw Error('DSH Web exited before startup: ' + code) }),
       new Promise((resolveAddress, reject) => {
-        timer = setTimeout(() => reject(Error('DSH Web did not announce its URL')), 30_000)
+        timer = setTimeout(() => reject(Error('DSH Web did not announce its URL: ' + buffer.replace(/token=[A-Za-z0-9_-]+/g, 'token=[redacted]'))), 30_000)
         for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
           buffer = (buffer + chunk).slice(-32_768)
           const url = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0]
@@ -56,7 +56,7 @@ try {
   config:
     enabled: false
 `)
-  const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
+  const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', (process.env.DSH_TEST_STORE ?? join(fixture, 'store'))], { env, cwd: fixture, stdio: 'inherit' })
   assert.equal((await exited(install)).code, 0, 'Git install')
   server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
   serverExit = exited(server)

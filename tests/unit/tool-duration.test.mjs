@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 let exported
-runInNewContext(await readFile(new URL('../lib/client.toolduration.js', import.meta.url), 'utf8'), {
+runInNewContext(await readFile(new URL('../../lib/client.toolduration.js', import.meta.url), 'utf8'), {
   window: {__ModuleLoader__: {load({id, chunk, factory}) {
     assert.equal(id, 'dsh-general-enhancements')
     assert.equal(chunk, 'client.toolduration.js')

@@ -1,65 +1,63 @@
 # 兼容性报告
 
-适用范围：`dsh-general-enhancements 0.1.0` dev 预览系列。功能范围：对话输入框弹窗、页面刷新、模型响应流量、输出 token 与工具批次中断。插件加载到 DSH Web profile。
+适用版本：`dsh-general-enhancements 0.1.0` 的 `dev` 预览系列。本轮运行产物按临时分发提交 `8b44fe6fdf7b75951275a54dcc769ff1154ad7e6` 安装。测试日期：2026-12-04。系统：Ubuntu Linux x86_64；浏览器：Playwright 1.65.2 WebKit（构建 2388）。宿主仅安装到独立 Web profile。0.2.2-rc.5 上总计 35 项自动化用例通过，另单独运行 PTC 中断用例并通过。
 
 ## DSH 版本
 
-| DSH 版本 | 版本范围 | 安装与界面验证 |
-| --- | --- | --- |
-| 0.2.0（含候选版） | 不在支持范围 | — |
-| 0.2.1（含预发布版） | 不在支持范围 | — |
-| 0.2.2 alpha、rc.1–rc.4 | 不在支持范围 | — |
-| 0.2.2-rc.5 | 支持 | 已通过真实 DSH Web 的 Git 安装和浏览器测试 |
-| 0.2.2 的后续候选版及正式版 | 清单允许 | 尚未测试 |
-| 0.2.3-alpha.2、0.2.3-alpha.3 | 支持 | 真实 DSH Web 验证 PTC 中断；0.2.3-alpha.2 另已验证 SSH |
-| 其他 0.2.3 及 0.2 系列后续版本 | 清单允许 | 尚未测试 |
+版本清单取自 npm 的 `@deepseek-ai/dsh`；插件清单声明 `>=0.2.2-rc.5 <0.3.0-0`。
 
-安装范围由包清单的 `>=0.2.2-rc.5 <0.3.0-0` 声明。清单允许表示 DSH 可选择该包版本，不等同于通过界面验证。
+| DSH 版本 | 客户端 / 环境 | 安装与加载 | 功能回归 | 状态 / 证据 |
+| --- | --- | --- | --- | --- |
+| 0.2.0-rc.1 | Web | 清单不支持 | — | 未测试 |
+| 0.2.0-rc.2 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-alpha.1 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-alpha.2 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-alpha.3 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-alpha.4 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-alpha.5 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-rc.1 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-rc.2 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-rc.3 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-rc.4 | Web | 清单不支持 | — | 未测试 |
+| 0.2.1-rc.5 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-alpha.2 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-alpha.3 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-rc.1 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-rc.2 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-rc.3 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-rc.4 | Web | 清单不支持 | — | 未测试 |
+| 0.2.2-rc.5 | Web / 桌面 WebKit | 按哈希安装与卸载 | 放大编辑、软键盘以外的原生交互、双向流量和 Token 靠右；页面刷新、工具预览与分块加载 | 通过：编辑框、流量、刷新和工具呈现用例 |
+| 0.2.2-rc.5 | Web / iPhone 13 WebKit 模拟 | 按哈希安装与卸载 | 放大编辑、模拟软键盘可见视口、双向流量和 Token；普通及 PTC 工具中断、工具预览 | 通过：编辑框、流量、中断和工具呈现用例（PTC 用 `DSH_TEST_PTC=1`） |
+| 0.2.2-rc.5 | Web / iPhone Safari、Android 真机 | — | — | 未测试 |
+| 0.2.2-rc.5 | DSH Desktop | 插件仅声明 Web 入口 | — | 未测试 |
+| 0.2.3-alpha.1 | Web | — | — | 未测试 |
+| 0.2.3-alpha.2 | Web / Linux | 本轮未安装 | 历史验证覆盖 PTC 与 SSH 命令组 | 未测试：本轮 |
+| 0.2.3-alpha.3 | Web / 桌面及 iPhone 13 WebKit 模拟 | 按哈希安装，真实 Web 启动 | PTC 未能启动：宿主的 `dsh-ptc-runtime-node/lib/process.js` 缺失 | 受阻：中断验证在运行工具前停止；其余界面用例本轮未测 |
 
-## 设备与交互
+独立 DOM 夹具在桌面和 iPhone 13 WebKit 模拟上验证了三项统计靠右、Token 中间帧、重试与会话隔离；也覆盖了工具标题重绘、折叠、回退位置、短暂 503 和批次结束。命令：`npm run test:browser`；对应 `model-metrics-placement` 和 `interrupt-controls` 用例。
 
-| 环境 | 测试结果 |
-| --- | --- |
-| 桌面 WebKit | 编辑弹窗保留原生 / 指令和 @ 文件、对话菜单。方向键＋回车选取、连续换行和保存草稿通过。 |
-| iPhone 13 配置的移动 WebKit | 触屏打开和保存、移动换行事件、草稿保留通过；模拟键盘弹出、收起及再次弹出，保存始终位于底部；触屏可选取指令和引用；候选区独立滚动，不遮住输入区和保存，软键盘回车可确认高亮项 |
-| 页面刷新 | 桌面和移动 WebKit 验证首页及已有会话：刷新只出现在展开的左侧栏顶部；实际刷新后仍停留在原页面 |
-| 模型响应流量及输出 token | DSH Web：对照未压缩的 write 响应与 gzip 压缩的 edit 响应，校验完整 HTTP 响应体字节数和工具正常执行。另用并发 HTTP 测试区分 DeepSeek Messages 与 OpenAI Responses 的请求归属；移动 WebKit 下思考和正文分别显示；DeepSeek V4/V4.1 的中文、代码与混排样本与 Hugging Face Rust 分词结果一致，另验证分段、重试隔离及工具名与模型生成参数独立计数。 |
-| 工具卡片 | DSH Web 0.2.2-rc.5、0.2.3-alpha.3 的桌面及 iPhone WebKit：验证工具 Token、耗时冻结、折叠输出预览与连续只读调用展开。 |
-| 工具超时显示 | DSH Web 0.2.2-rc.5 与 0.2.3-alpha.3：普通模式和 PTC 均通过。RC 核对未传参数时 Bash 为 60 秒、PTC 外层为 120 秒；alpha 核对显式的 Bash 41 秒与 PTC 外层 93 秒不会混用。普通模式与 PTC 各经桌面 WebKit 或 iPhone WebKit 配置验证，均能终止当前批次并继续同一轮。 |
-| PTC 读取后台任务输出 | DSH Web 0.2.2-rc.5 的 iPhone WebKit 配置验证显式 `timeout_ms: 150000`；0.2.3-alpha.3 的桌面 WebKit 验证未传参数时读到 30 秒默认值。内层上限未混入外层。单测覆盖上限截断、非等待读取、其他插件和无法确认的配置。 |
-| 普通输入框 | iPhone 13 配置的移动 WebKit：不打开编辑弹窗，验证停止生成及缩放、恢复视口期间，输入框与任务栏仍处于会话底部。 |
-| 工具批次中断 | DSH Web 0.2.2-rc.5 移动 WebKit：中断运行中的 Bash，跳过同批后续命令，并验证同一轮的新批次仍能执行。独立测试覆盖同批并行工具与会话隔离。 |
-| PTC 中断 | DSH Web 0.2.3-alpha.3：代码块折叠与展开时都只显示外层「终止」；中断不被程序内的异常捕获吞掉，Agent 继续当前轮。 |
-| 待发送的插话 | DSH Web 0.2.2-rc.5、0.2.3-alpha.3：验证原版面板合并、工具等待时编辑与撤回，核对模型请求顺序与内容。 |
-| 中文输入法 | 已模拟候选确认事件，未产生多余换行；未在手机系统键盘上实测 |
-| 实体 iPhone Safari、Android、DSH 桌面客户端 | 尚未测试 |
-
-测试使用真实 DSH Web 服务和独立 Web profile，调用实际的对话编辑器，而不是静态界面样例。
+README 的放大编辑与流量实拍来自 DSH 0.2.2-rc.5 桌面 WebKit：使用独立测试会话、演示草稿和本地模拟模型响应，仅裁切无关区域并添加装饰外框。
 
 ## 插件兼容性
 
-| 插件 | 涉及界面 | 共存结果 |
-| --- | --- | --- |
-| DSH 移动端优化 `0.1.1-dev.8` | 侧栏、翻译滚动、终端输入 | 三个插件在 DSH `0.2.2-rc.5` 同装时，对话弹窗回归通过 |
-| DSH 沙箱权限请求兼容 `0.2.1` | Host 权限请求 | 三个插件在 DSH `0.2.2-rc.5` 同装时，对话弹窗回归通过 |
-| @linxin666/dsh-ssh 0.4.22 | DSH Web 0.2.3-alpha.2；Linux 的 ssh_exec | 已对照专用控制通道与不响应 SSH 信号的回环 SSH 服务，检查命令进程实际退出。 |
-| Better Sidebar | DSH 侧栏 | 尚未联测 |
-| 机器翻译实验插件 | 思考内容翻译 | 尚未联测 |
+历史结果来自 [2026-12-03 的验证记录](https://github.com/over04/dsh-general-enhancements/blob/73ccb63/docs/dev/compatibility.md)。本轮启用通用增强及宿主默认插件，以下组合未复测。
 
-## TypeScript 迁移回归
-
-严格类型检查及产物一致性校验通过。DSH Web `0.2.3-alpha.3` 下 32 项测试通过，覆盖桌面和 iPhone WebKit 环境中的消息编辑、刷新、工具卡片、流量及输出 Token；另核对停止与切换会话。隔离 Git 安装验证 `0.2.2-rc.5` 双端统计，以及 `0.2.3-alpha.3` 的插话编辑、撤回与 PTC 组中断。
-
-## README 截图环境
-
-功能图来自 DSH Web `0.2.2-rc.5` 和 `0.2.3-alpha.3` 的独立演示会话，使用本地测试数据。截图包含桌面和 iPhone WebKit 模拟界面。
+| 同时启用的插件 | 插件版本 | DSH 版本 / 环境 | 验证场景 | 状态 / 证据 |
+| --- | --- | --- | --- | --- |
+| DSH 移动端优化、DSH 沙箱权限请求兼容 | 0.1.1-dev.8、0.2.1 | 0.2.2-rc.5 / WebKit | 三插件同装；打开编辑框、调用原生候选、保存草稿 | 未测试：历史通过 |
+| @linxin666/dsh-ssh | 0.4.22 | 0.2.3-alpha.2 / Linux | SSH 专用控制通道；终止后核对命令进程 | 未测试：历史通过 |
+| Better Sidebar | — | — | 侧栏刷新和菜单共存 | 未测试 |
+| 机器翻译实验插件 | — | — | 思考标题的翻译与统计共存 | 未测试 |
 
 ## 复测
 
 ```sh
 npm ci
+npm run build
+npm run check:build
+npm run test:unit
 npx playwright-core install webkit
-DSH_BIN=/path/to/dsh npm test
+DSH_BIN=/path/to/dsh DSH_PLUGIN_SPEC='git+https://github.com/over04/dsh-general-enhancements.git#提交哈希' npm run test:browser
 ```
 
-回归测试用独立配置启动 DSH Web。测试其他 DSH 版本时，将 `DSH_BIN` 指向对应二进制；使用已有 Playwright WebKit 时，设置 `BROWSER_EXECUTABLE`。
+`DSH_PLUGIN_SPEC` 省略时安装本地工作区；可用 `BROWSER_EXECUTABLE` 指定 WebKit，用 `DSH_TEST_STORE` 复用测试依赖缓存。浏览器测试使用独立会话、本地模拟模型和临时工作区；真机与桌面客户端单列。

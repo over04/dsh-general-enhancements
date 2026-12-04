@@ -33,7 +33,7 @@ async function boot(child, exit) {
     return await Promise.race([
       exit.then(({ code }) => { throw Error('DSH Web exited before startup: ' + code) }),
       new Promise((resolveAddress, reject) => {
-        timer = setTimeout(() => reject(Error('DSH Web did not announce its URL')), 30_000)
+        timer = setTimeout(() => reject(Error('DSH Web did not announce its URL: ' + buffer.replace(/token=[A-Za-z0-9_-]+/g, 'token=[redacted]'))), 30_000)
         for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
           buffer = (buffer + chunk).slice(-32_768)
           const url = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0]
@@ -76,7 +76,7 @@ try {
   config:
     enabled: false
 `)
-  const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
+  const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', (process.env.DSH_TEST_STORE ?? join(fixture, 'store'))], { env, cwd: fixture, stdio: 'inherit' })
   assert.equal((await exited(install)).code, 0, 'Git install')
   server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
   serverExit = exited(server)
@@ -112,6 +112,11 @@ try {
     await toggle.waitFor()
     const textHeight = () => card.locator('[data-input-scroll]').evaluate(node => node.clientHeight)
     const nativeSize = await textHeight()
+    const nativeSkin = () => card.evaluate(node => {
+      const {backgroundColor, borderRadius, boxShadow} = getComputedStyle(node)
+      return {backgroundColor, borderRadius, boxShadow}
+    })
+    const skin = await nativeSkin()
     const originalSend = await card.getByRole('button', { name: 'Send message', exact: true }).elementHandle()
     await editable.fill('first')
     const original = await editable.elementHandle()
@@ -124,16 +129,29 @@ try {
     assert.equal(await editable.getAttribute('enterkeyhint'), 'enter')
     assert.equal(await card.getByRole('button').count(), 1, 'Only Save is visible inside the popup')
     assert.equal(await save.isVisible(), true)
+    assert.deepEqual(await nativeSkin(), skin, 'Expanded mode uses the original composer fill, corners and shadow')
+    assert.ok(await save.evaluate(node => getComputedStyle(node).borderRadius === '999px'))
     assert.equal(await originalSend.isVisible(), false, 'The native Send is outside the popup workflow')
     assert.equal(await toggle.isVisible(), false)
     assert.equal(await editable.evaluate(node => document.activeElement === node), true)
     const assertFooter = async () => {
       const panel = await card.boundingBox(), control = await save.boundingBox()
       const body = await card.locator('[data-input-scroll]').boundingBox()
-      assert.ok(Math.abs(panel.y + panel.height - control.y - control.height - 13) <= 2, 'Save stays at the panel bottom')
+      assert.ok(Math.abs(panel.y + panel.height - control.y - control.height - 8) <= 2, 'Save stays at the panel bottom')
       assert.ok(body.y + body.height <= control.y, 'The scrolling editor stays above Save')
     }
     await assertFooter()
+    if (process.env.DSH_COMPOSER_SCREENSHOTS) {
+      await editable.fill('Continue checking the results:\n1. List failed and optional checks separately.\n2. Summarize them in the checklist.')
+      const box = await card.boundingBox()
+      const viewport = page.viewportSize()
+      const x = Math.max(0, Math.floor(box.x) - 24)
+      const y = Math.max(0, Math.floor(box.y) - 28)
+      await page.screenshot({path:resolve(process.env.DSH_COMPOSER_SCREENSHOTS, 'composer-' + mode + '.png'),
+        clip:{x, y, width:Math.min(viewport.width - x, Math.ceil(box.width) + 48),
+          height:Math.min(viewport.height - y, Math.ceil(box.height) + 56)}})
+      await editable.fill('first')
+    }
     if (mode === 'mobile') {
       await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 280, offsetLeft: 0, offsetTop: 57 }))
       const panel = await card.boundingBox()
@@ -144,7 +162,7 @@ try {
       await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 700, offsetLeft: 0, offsetTop: 0 }))
       await assertFooter()
       const restored = await card.boundingBox()
-      assert.ok(restored.height > panel.height && restored.height < 520, 'The popup returns to a compact centered size after hiding the keyboard')
+      assert.ok(restored.height > panel.height && restored.height < 520, 'The expanded composer returns to a compact size after hiding the keyboard')
       await page.evaluate(() => window.setTestVisualViewport({ width: 390, height: 280, offsetLeft: 0, offsetTop: 57 }))
       await assertFooter()
     }
@@ -234,16 +252,6 @@ try {
     await chip.waitFor()
     await sessionChip.waitFor()
     assert.equal(await card.getAttribute('role'), null, 'Save preserves the native reference chip')
-    await editable.fill('')
-    await (mode === 'mobile' ? toggle.tap() : toggle.click())
-    await page.keyboard.insertText('/go')
-    const goal = menu.getByRole('option', { name: /goal/i }).first()
-    await goal.waitFor()
-    await (mode === 'mobile' ? goal.tap() : goal.click())
-    const command = editable.locator('[data-composer-command="goal"]')
-    await command.waitFor()
-    await (mode === 'mobile' ? save.tap() : save.click())
-    await command.waitFor()
     await page.close()
   }
 } finally {

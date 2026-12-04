@@ -11,7 +11,7 @@ const marker = id => '[data-dsh-general-request-id="' + id + '"]'
 const assistant = (step, part, id, body) => '<div id="' + id + '" data-chat-flow-kind="assistant-step" ' +
   'data-chat-node-key="14:assistant-step1:' + step + '" data-chat-group-part="' + part + '">' + body + '</div>'
 const call = id => '<div data-chat-call-id="' + id + '"><div data-disclosure-header>' + id + '</div></div>'
-const think = '<div data-variant="think"><div data-disclosure-header>Thinking</div></div>'
+const think = '<div data-variant="think"><div data-disclosure-header style="display:flex;justify-content:space-between"><span data-disclosure-row>Thinking</span></div></div>'
 const step = (type, step, data = {}) => ({event:{type, data:{turn:1, step, ...data}}})
 const frames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
@@ -20,12 +20,14 @@ for (const layout of ['mobile','desktop']) test(layout + ': wire labels never le
   try {
     const page = await browser.newPage(layout === 'mobile' ? devices['iPhone 13'] : {viewport:{width:1280,height:800}})
     const samples = new Map(Array.from({length:4}, (_, i) => ['alpha/' + (i+1), [{id:i+1, bytes:1000+i, ended:false}]]))
+    samples.set('alpha/1', [{id:1, bytes:1300, sent:2720, ended:false, uploadEnded:true}])
+    const output = {attempt:'live', reasoning:925, text:73, tools:[], finished:false, profile:'deepseek-v4'}
     samples.set('beta/1', [{id:21, bytes:900, ended:true}])
     await page.route(base + '/**', async route => {
       const url = new URL(route.request().url())
       if (url.pathname.endsWith('/model-wire')) {
         const key = url.searchParams.get('session') + '/' + url.searchParams.get('step')
-        return route.fulfill({json:{samples:samples.get(key) ?? []}})
+        return route.fulfill({json:{samples:samples.get(key) ?? [], tokens:key === 'alpha/1' ? output : undefined}})
       }
       return route.fulfill({contentType:'text/html', body:'<meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<main data-conversation-content data-conversation-session="alpha" data-content-phase="active"><div id="flow">' +
@@ -68,7 +70,7 @@ for (const layout of ['mobile','desktop']) test(layout + ': wire labels never le
     })
     await page.addScriptTag({path:bundle})
     const emit = (id, entries) => page.evaluate(([id, entries]) => window.metricsAppend(id, entries), [id,entries])
-    const owns = (selector, id) => page.locator(selector).locator(marker(id)).waitFor({state:'visible'})
+    const owns = (selector, id) => page.locator(selector).locator(bytes + marker(id)).waitFor({state:'visible'})
     const all = async expected => {
       await frames(page)
       const ids = await page.locator(bytes).evaluateAll(nodes => nodes.map(n => Number(n.dataset.dshGeneralRequestId)).sort((a,b)=>a-b))
@@ -79,6 +81,31 @@ for (const layout of ['mobile','desktop']) test(layout + ': wire labels never le
     await emit('alpha', [1,2,3,4].map(n => step('step/start', n)))
     await responses
     await owns('#thinking [data-disclosure-header]',1)
+    const header = page.locator('#thinking [data-disclosure-header]')
+    const count = header.locator('[data-dsh-general-output-tokens="reasoning"]')
+    await count.waitFor()
+    const uploaded = header.locator('[data-dsh-general-upload-bytes="settled"]')
+    await uploaded.waitFor()
+    await page.waitForFunction(() => {
+      const node = document.querySelector('#thinking [data-dsh-general-output-tokens]')
+      return node?.textContent === '≈925'
+    })
+    output.reasoning = 990
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#thinking [data-dsh-general-output-tokens]')?.textContent
+      const n = Number(text?.slice(1))
+      return n > 925 && n < 990
+    })
+    await count.filter({hasText:/^≈990$/}).waitFor()
+    const alignment = await header.evaluate(header => {
+      const labels = ['[data-dsh-general-output-tokens]', '[data-dsh-general-upload-bytes]', '[data-dsh-general-request-bytes]']
+      const rects = labels.map(selector => header.querySelector(selector).getBoundingClientRect())
+      return {right: header.getBoundingClientRect().right - rects[2].right,
+        gaps: rects.slice(1).map((rect, i) => rect.left - rects[i].right)}
+    })
+    assert.ok(Math.abs(alignment.right) <= 1 && alignment.gaps.every(gap => Math.abs(gap - 6) <= 1), JSON.stringify(alignment))
+    await page.emulateMedia({reducedMotion:'reduce'})
+    assert.equal(await count.evaluate(n => getComputedStyle(n).animationName), 'none')
     await all([1]) // Includes three pending requests; the shared spacer and footer are never anchors.
 
     await emit('alpha', ['first','second'].map(id => step('assistant/live-chunk',3,{attemptId:'one',chunk:{type:'tool-call-delta',id}})))

@@ -1,3 +1,4 @@
+import {modelWirePath, type WireSample} from '../../shared/metrics.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { mountTokenCounter } from './token-counter.js'
@@ -24,10 +25,9 @@ export type ModelWireContext = TokenCounterContext & {
 }
 
 type ActiveAttempt = { session: string; key: string; attempt: string | number }
-type ProviderAttempt = { session: string; key: string; origin: string }
+type ProviderAttempt = ActiveAttempt & { origin: string }
 type WireRequest = { method: string; path: string; origin: string; headers: unknown }
-type WireCounter = { key: string; bytes: number; created: number; first?: number; id?: number }
-type WireSample = { id: number; bytes: number; ended: boolean; elapsed: number }
+type WireCounter = { owner: ActiveAttempt; bytes: number; sent: number; uploadEnded: boolean; id?: number }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -38,7 +38,6 @@ function isWireRequest(value: unknown): value is WireRequest {
     typeof value.path === 'string' && typeof value.origin === 'string'
 }
 
-const routePath = '/api/dsh-general-enhancements/model-wire'
 const requestPath = /\/(?:messages|responses|chat\/completions|[^/?]+:streamGenerateContent)(?:\?|$)/
 const keyOf = (session: string, turn: number, step: number) => JSON.stringify([session, turn, step])
 
@@ -49,41 +48,49 @@ function header(headers: unknown, name: string) {
   return ''
 }
 
-// Observe HTTP entity bytes before Fetch decompresses them. No response parser,
-// copied body, or network request modification is involved.
+// Count the entity bytes delivered to/from the transport, excluding framing.
 export function observeModelResponses(
-  resolve: (request: WireRequest) => string | undefined,
-  publish: (sample: WireCounter, ended: boolean, elapsed: number) => void,
-  now = Date.now,
+  resolve: (request: WireRequest) => ActiveAttempt | undefined,
+  publish: (sample: WireCounter, ended: boolean) => void,
 ) {
   const inflight = new WeakMap<object, WireCounter>()
-
+  function tracked(input: unknown) {
+    return isRecord(input) && isRecord(input.request) ? inflight.get(input.request) : undefined
+  }
+  function chunk(input: unknown, direction: 'sent' | 'bytes') {
+    const item = tracked(input)
+    if (!item || !isRecord(input)) return
+    const part = input.chunk
+    const size = typeof part === 'string' ? Buffer.byteLength(part) :
+      ArrayBuffer.isView(part) ? part.byteLength : 0
+    if (size === 0) return
+    item[direction] += size
+    publish(item, false)
+  }
   function finish(input: unknown) {
-    if (!isRecord(input) || !isRecord(input.request)) return
-    const request = input.request
-    const item = inflight.get(request)
-    inflight.delete(request)
-    if (item?.bytes && item.first !== undefined) publish(item, true, now() - item.first)
+    const item = tracked(input)
+    if (!item || !isRecord(input) || !isRecord(input.request)) return
+    inflight.delete(input.request)
+    item.uploadEnded = true
+    if (item.sent || item.bytes) publish(item, true)
   }
 
-  // diagnostics_channel publishes unknown data. Discriminate the specific
-  // Undici payload for each hook before touching its internal fields.
   const listeners: ReadonlyArray<readonly [string, (input: unknown) => void]> = [
     ['undici:request:create', input => {
       if (!isRecord(input) || !isWireRequest(input.request)) return
       const {request} = input
       if (request.method !== 'POST' || !requestPath.test(request.path)) return
-      const key = resolve(request)
-      if (key !== undefined) inflight.set(request, { key, bytes: 0, created: now() })
+      const owner = resolve(request)
+      if (owner) inflight.set(request, {owner, bytes: 0, sent: 0, uploadEnded: false})
     }],
-    ['undici:request:bodyChunkReceived', input => {
-      if (!isRecord(input) || !isRecord(input.request) || !ArrayBuffer.isView(input.chunk)) return
-      const item = inflight.get(input.request)
-      if (!item || !input.chunk.byteLength) return
-      item.bytes += input.chunk.byteLength
-      item.first ??= now()
-      publish(item, false, now() - item.first)
+    ['undici:request:bodyChunkSent', input => chunk(input, 'sent')],
+    ['undici:request:bodySent', input => {
+      const item = tracked(input)
+      if (!item || item.uploadEnded) return
+      item.uploadEnded = true
+      if (item.sent) publish(item, false)
     }],
+    ['undici:request:bodyChunkReceived', input => chunk(input, 'bytes')],
     ['undici:request:trailers', finish],
     ['undici:request:error', finish],
   ]
@@ -108,21 +115,22 @@ export function mountModelWire(ctx: ModelWireContext) {
     if (native) {
       const requestAgent = agentScope.getStore()
       if (requestAgent?.session === native && active.get(native)?.attempt === requestAgent.attempt)
-        return requestAgent.key
+        return requestAgent
       return
     }
     const provider = providerScope.getStore()
     if (provider && provider.origin === new URL(request.origin).origin &&
-      active.get(provider.session)?.key === provider.key) return provider.key
-  }, (item, ended, elapsed) => {
+      active.get(provider.session)?.attempt === provider.attempt) return provider
+  }, (item, ended) => {
     item.id ??= nextId++
-    let exchanges = totals.get(item.key)
+    let exchanges = totals.get(item.owner.key)
     if (!exchanges) {
-      totals.set(item.key, exchanges = new Map())
+      totals.set(item.owner.key, exchanges = new Map())
       const oldest = totals.keys().next().value
       if (totals.size > 1024 && oldest !== undefined) totals.delete(oldest)
     }
-    exchanges.set(item.id, { id: item.id, bytes: item.bytes, ended, elapsed })
+    exchanges.set(item.id, {id: item.id, attempt: String(item.owner.attempt), bytes: item.bytes,
+      sent: item.sent, uploadEnded: item.uploadEnded, ended})
     const oldest = exchanges.keys().next().value
     if (exchanges.size > 32 && oldest !== undefined) exchanges.delete(oldest)
   })
@@ -144,12 +152,12 @@ export function mountModelWire(ctx: ModelWireContext) {
     const current = request.purpose === undefined ? active.get(session) : undefined
     let origin
     try { origin = new URL(request.baseURL).origin } catch { /* Ignore invalid/non-HTTP routes. */ }
-    providerScope.enterWith(current && origin ? { session, key: current.key, origin } : undefined)
+    providerScope.enterWith(current && origin ? {...current, origin} : undefined)
     return next()
   }, {global: true})
 
   const disposeRoute = ctx.connection.fetch.register({
-    path: routePath, methods: ['GET'], requestBody: 'buffered',
+    path: modelWirePath, methods: ['GET'], requestBody: 'buffered',
     async fetch(request) {
       const params = new URL(request.url).searchParams
       const session = params.get('session')

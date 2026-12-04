@@ -73,7 +73,7 @@ test('Tool summaries, previews and elapsed time coexist in DSH Web',{timeout:150
 - id: session-title-llm
   disabled: true
 `)
-    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',join(fixture,'store')],{cwd:fixture,env,stdio:'inherit'})
+    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{cwd:fixture,env,stdio:'inherit'})
     assert.equal(await exited(install),0)
     server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{cwd:work,env})
     const url=await new Promise((resolveUrl,reject)=>{
@@ -110,8 +110,7 @@ test('Tool summaries, previews and elapsed time coexist in DSH Web',{timeout:150
         await page.waitForFunction(({s,live})=>document.querySelector('[data-chat-call-id="toolu_ui_bash"] '+s)?.textContent!==live,{s:sel.duration,live})
         assert.equal(await bash.locator('[data-dsh-general-interrupt]').count(),1)
         const tokens = bash.locator('[data-dsh-general-output-tokens="tool"]')
-        await tokens.waitFor({state:'visible'})
-        assert.match(await tokens.textContent(),/^≈[1-9]/)
+        await tokens.filter({hasText:/^≈[1-9]/}).waitFor({state:'visible'})
         await page.getByText('Presentation fixture finished.',{exact:true}).waitFor({state:'visible'})
         await page.waitForFunction(()=>!!document.querySelector('button[data-turn-process]'))
         const processDisclosure=page.locator('button[data-turn-process]').last()

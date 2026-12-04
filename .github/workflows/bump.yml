@@ -18,6 +18,6 @@ jobs:
     uses: over04/plugin-index/.github/workflows/publish.yml@main
     with:
       part: ${{ inputs.part }}
-      runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
-      test: 'npm run check:build'
+      runtime: 'lib/index.js,lib/client.js,lib/client.toolduration.js,lib/client.toolgroup.js,lib/client.toolpreview.js,lib/contracts.js,lib/model-wire.js,lib/ssh-interrupt.js,lib/token-counter.js,lib/tokenizer-worker.js,lib/tokenizers/deepseek-v4-text.json.gz,lib/tokenizers/LICENSE.DeepSeek,lib/tool-deadline.js,lib/tool-interrupt.js,cordis.patch.yml,package.json,package-lock.json'
+      test: 'npm run test:unit'
     secrets: inherit

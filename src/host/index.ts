@@ -1,7 +1,7 @@
-import { mountToolInterrupt } from './tool-interrupt.js'
-import { mountToolDeadline } from './tool-deadline.js'
-import { mountModelWire } from '../model/model-wire.js'
-import type {EffectScope, HostScope} from './contracts.js'
+import { mountToolInterrupt } from '../features/tools/tool-interrupt.js'
+import { mountToolDeadline } from '../features/tools/tool-deadline.js'
+import { mountModelWire } from '../features/model-metrics/model-wire.js'
+import type {EffectScope, HostScope} from '../shared/host.js'
 
 interface PluginContext {
   inject(services: ['connection', 'tools'], use: (scope: HostScope & EffectScope) => void): void

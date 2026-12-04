@@ -11,7 +11,7 @@ interface DshToolEventData {
   content?: unknown
   isError?: boolean
   reason?: {kind?: string}
-  attemptId?: string
+  attemptId?: string | number
   chunk?: {type: string; id?: string}
   message?: {source?: {callId?: string}; callId?: string; content?: unknown; isError?: boolean}
 }
@@ -22,7 +22,7 @@ interface DshToolSessionSnapshot {
   entries: readonly DshToolEventEntry[]
   change?: {kind: 'append' | 'prepend'; entries: readonly DshToolEventEntry[]}
     | {kind: 'replace'; entries?: readonly DshToolEventEntry[]}
-    | {kind: 'settle-assistant'; entry?: DshToolEventEntry; attemptId: string}
+    | {kind: 'settle-assistant'; entry?: DshToolEventEntry; attemptId: string | number}
 }
 
 interface DshToolEventSource {

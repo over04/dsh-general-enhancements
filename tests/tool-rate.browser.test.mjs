@@ -35,7 +35,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       return await Promise.race([
         exit.then(({ code }) => { throw Error('DSH Web exited before startup: ' + code) }),
         new Promise((resolveAddress, reject) => {
-          timer = setTimeout(() => reject(Error('DSH Web did not announce its URL')), 30_000)
+          timer = setTimeout(() => reject(Error('DSH Web did not announce its URL: ' + buffer.replace(/token=[A-Za-z0-9_-]+/g, 'token=[redacted]'))), 30_000)
           for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
             buffer = (buffer + chunk).slice(-32_768)
             const url = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0]
@@ -174,7 +174,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
   config:
     enabled: false
 `)
-    const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
+    const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', (process.env.DSH_TEST_STORE ?? join(fixture, 'store'))], { env, cwd: fixture, stdio: 'inherit' })
     assert.equal((await exited(install)).code, 0, 'Git install')
     server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
     serverExit = exited(server)
@@ -194,8 +194,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       await page.addInitScript(() => {
         window.rateTrace = []
         const observe = () => {
-          window.firstWireId ??= document.querySelector('[data-dsh-general-request-id]')?.getAttribute('data-dsh-general-request-id')
-          const element = window.firstWireId === undefined ? null : document.querySelector('[data-dsh-general-request-id="' + window.firstWireId + '"]')
+          window.firstWireId ??= document.querySelector('[data-dsh-general-request-bytes]')?.getAttribute('data-dsh-general-request-id')
+          const element = window.firstWireId === undefined ? null : document.querySelector('[data-dsh-general-request-bytes][data-dsh-general-request-id="' + window.firstWireId + '"]')
           const value = element?.textContent ?? null
           if (window.rateTrace.at(-1)?.value !== value) window.rateTrace.push({
             time: Date.now(), value, target: element?.title ?? null, state: element?.getAttribute('data-dsh-general-request-bytes')
@@ -226,9 +226,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         await thinking.waitFor({state:'attached'})
         await answer.waitFor({state:'attached'})
         console.log('Token readouts:',await thinking.textContent(),await answer.textContent(),await answer.getAttribute('title'),samples.slice(-3))
-        assert.equal(await thinking.textContent(),'≈530')
-        assert.equal(await answer.textContent(),'≈5')
-        assert.equal(await answer.getAttribute('title'),'Estimated tokens (model tokenizer)')
+        await thinking.filter({hasText:/^≈530$/}).waitFor()
+        await answer.filter({hasText:/^≈5$/}).waitFor()
+        assert.equal(await answer.getAttribute('title'),'Output tokens (model tokenizer)')
         await page.close()
         continue
       }
@@ -256,23 +256,36 @@ test('installed receive-total indicator during model tool arguments in real DSH'
           'The request reading appears above prose, not below it')
         const seat = shortTotal.locator('..')
         await seat.locator('[data-dsh-general-output-tokens="text"]').waitFor()
+        const sent = seat.locator('[data-dsh-general-upload-bytes="settled"]')
+        await sent.waitFor()
+        assert.match(await sent.getAttribute('title'), /^[1-9]\d* B$/)
         const layout = await shortTotal.evaluate(bytes => {
           const seat = bytes.parentElement
-          const token = seat.querySelector('[data-dsh-general-output-tokens="text"]')
-          const range = document.createRange()
-          range.selectNodeContents(bytes)
-          const wireText = range.getBoundingClientRect()
-          range.selectNodeContents(token)
-          const tokenText = range.getBoundingClientRect()
+          const labels = ['[data-dsh-general-output-tokens="text"]', '[data-dsh-general-upload-bytes]', '[data-dsh-general-request-bytes]']
+          const rects = labels.map(selector => {
+            const range = document.createRange()
+            range.selectNodeContents(seat.querySelector(selector))
+            return range.getBoundingClientRect()
+          })
           return {
-            gap: wireText.left - tokenText.right,
-            right: seat.getBoundingClientRect().right - wireText.right,
-            topDelta: Math.abs(wireText.top - tokenText.top),
+            gaps: rects.slice(1).map((rect, i) => rect.left - rects[i].right),
+            right: seat.getBoundingClientRect().right - rects[2].right,
+            topDelta: Math.abs(rects[2].top - rects[0].top),
           }
         })
-        assert.ok(Math.abs(layout.gap - 6) <= 1 && Math.abs(layout.right) <= 2 && layout.topDelta <= 1,
-          scenario + ': the token and byte text sit 6px apart on the same, right-aligned line: ' + JSON.stringify(layout))
+        assert.ok(layout.gaps.every(gap => Math.abs(gap - 6) <= 1) && Math.abs(layout.right) <= 2 && layout.topDelta <= 1,
+          scenario + ': token, upload and download sit 6px apart and align to the right: ' + JSON.stringify(layout))
         if (process.env.DSH_METRICS_SCREENSHOTS) {
+          await page.waitForFunction(() => {
+            const seat = document.querySelector('[data-dsh-general-request-meta]')
+            return [['[data-dsh-general-upload-bytes]', '↑ '], ['[data-dsh-general-request-bytes]', '↓ ']].every(([selector, arrow]) => {
+              const node = seat?.querySelector(selector)
+              if (!node?.title) return false
+              const bytes = Number.parseInt(node.title, 10)
+              const formatted = bytes < 1000 ? bytes + ' B' : (Math.floor(bytes / 100) / 10).toFixed(1) + ' KB'
+              return node.textContent === arrow + formatted
+            })
+          })
           const path = resolve(process.env.DSH_METRICS_SCREENSHOTS, 'response-metrics-' + scenario + '.png')
           await page.locator('[data-conversation-content]:visible').last().screenshot({path, animations:'disabled'})
         }
@@ -347,7 +360,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       assert.equal(await saved.count(), 1, 'The total stays with its original tool after completion')
       assert.equal(await saved.evaluate(node => getComputedStyle(node).animationName), 'none')
       const expectedText = '↓ ' + (expected < 1000 ? expected +' B' : (Math.floor(expected / 100) / 10).toFixed(1) + ' KB')
-      await page.waitForFunction(({text,id}) => document.querySelector('[data-dsh-general-request-id="' + id + '"]')?.textContent === text, {text: expectedText, id: firstId}).catch(async error => {
+      await page.waitForFunction(({text,id}) => document.querySelector('[data-dsh-general-request-bytes][data-dsh-general-request-id="' + id + '"]')?.textContent === text, {text: expectedText, id: firstId}).catch(async error => {
         console.log(mode, expectedText, await saved.allTextContents())
         throw error
       })
@@ -358,9 +371,9 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         const answer = page.locator('[data-dsh-general-output-tokens="text"]')
         await thinking.waitFor({state: 'attached'})
         await answer.waitFor({state: 'attached'})
-        assert.equal(await thinking.textContent(), '≈530')
-        assert.equal(await answer.textContent(), '≈5')
-        assert.equal(await answer.getAttribute('title'), 'Estimated tokens (model tokenizer)')
+        await thinking.filter({hasText:/^≈530$/}).waitFor()
+        await answer.filter({hasText:/^≈5$/}).waitFor()
+        assert.equal(await answer.getAttribute('title'), 'Output tokens (model tokenizer)')
         const thinkingHeader = thinking.locator('..')
         const responseHeader = answer.locator('..')
         const request = (await thinkingHeader.isVisible() ? thinkingHeader : responseHeader)

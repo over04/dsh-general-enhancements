@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mountToolInterrupt} from '../lib/tool-interrupt.js'
+import {mountToolInterrupt} from '../../lib/tool-interrupt.js'
 
 test('One interrupt stops an agent batch, skips late calls and preserves its next step',async()=>{
   const hooks = {}
@@ -54,7 +54,7 @@ test('One interrupt stops an agent batch, skips late calls and preserves its nex
 })
 
 test('SSH command group stops while an unrelated process remains live', {skip:process.platform!=='linux'}, async()=>{
-  const {makeSshInterrupt}=await import('../lib/ssh-interrupt.js')
+  const {makeSshInterrupt}=await import('../../lib/ssh-interrupt.js')
   const {spawn}=await import('node:child_process')
   const {mkdtemp,readFile,rm}=await import('node:fs/promises')
   const {tmpdir}=await import('node:os')

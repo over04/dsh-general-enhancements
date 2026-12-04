@@ -2,10 +2,10 @@ const cardSelector = '[data-composer-card]'
 const editorSelector = '[data-composer-input][contenteditable="true"]'
 const marker = 'data-dsh-general-composer'
 const expanded = 'data-dsh-general-expanded'
-const heading = 'data-dsh-general-composer-heading'
+const footer = 'data-dsh-general-composer-footer'
 const saveMarker = 'data-dsh-general-composer-save'
-const overlay = 'div[data-composer-overlay]'
-const vars = ['height', 'width', 'x', 'y'] as const
+const overlay = `div[data-composer-overlay]:not([${footer}])`
+const vars = ['height', 'width', 'center', 'bottom'] as const
 const styleText = `
   /* In a touch chat, keep the whole native composer seat at the scrollport
      floor even when a collapsed turn would place its normal-flow box higher.
@@ -17,74 +17,86 @@ const styleText = `
     }
   }
   [${marker}] {
-    appearance: none; position: absolute; inset-block-start: 2px; inset-inline-end: 6px;
-    display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0;
+    appearance: none; position: absolute; inset-block-start: 6px; inset-inline-end: 8px;
+    display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0;
     border-radius: var(--dsw-radius-md, 8px); background: transparent;
     color: var(--dsw-alias-label-secondary, CanvasText); cursor: pointer; touch-action: manipulation;
   }
-  [${marker}][hidden], [${heading}][hidden], [${saveMarker}][hidden] { display: none; }
+  [${marker}][hidden], [${footer}][hidden] { display: none; }
   [${marker}]:hover { color: var(--dsw-alias-label-primary, CanvasText); background: var(--dsw-alias-interactive-bg-hover, ButtonFace); }
   [${marker}]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
   ${cardSelector}:has(> [${marker}]:not([hidden])):not([${expanded}]) [data-input-scroll] { padding-inline-end: 40px; }
   ${cardSelector}[${expanded}] {
-    position: fixed;
-    display: grid !important; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-    box-sizing: border-box; inset: auto;
-    left: calc(var(--dsh-general-x, 0px) + var(--dsh-general-width, 100vw) / 2);
-    top: calc(var(--dsh-general-y, 0px) + var(--dsh-general-height, 100dvh) / 2);
-    transform: translate(-50%, -50%);
-    width: min(calc(var(--dsh-general-width, 100vw) - 24px), 48rem);
-    --dsh-general-panel-height: min(calc(var(--dsh-general-height, 100dvh) - 24px), 38rem);
-    height: var(--dsh-general-panel-height);
-    max-width: none; max-height: none; margin: 0; padding: 46px 0 64px;
-    background: var(--dsw-specific-input-major, Canvas);
-    color: var(--dsw-alias-label-primary, CanvasText);
-    border: 1px solid var(--dsw-alias-border-l2, transparent);
-    overflow: visible; z-index: 10000;
+    position: fixed; inset: auto;
+    left: var(--dsh-general-center);
+    top: var(--dsh-general-bottom);
+    translate: -50% -100%;
+    display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr);
+    gap: 6px; margin: 0; padding: 12px 0 8px;
+    width: var(--dsh-general-width);
+    height: var(--dsh-general-height);
+    max-width: none; max-height: none; overflow: visible;
+    color: var(--dsw-alias-label-primary, inherit);
+    /* The original card supplies the native surface, elevation, radius,
+       editor font and scrollbar tokens in both themes. */
   }
-  ${cardSelector}[${expanded}]::backdrop { background: rgb(20 22 28 / 36%); }
-  ${cardSelector}[${expanded}] > :not([data-input-scroll], [${heading}], [${saveMarker}], ${overlay}) { display: none !important; }
+  ${cardSelector}[${expanded}]::backdrop { background: rgb(14 18 27 / 12%); }
+  ${cardSelector}[${expanded}] > :not([data-input-scroll], [${footer}], ${overlay}) { display: none !important; }
   ${cardSelector}[${expanded}] > ${overlay} {
     position: relative; inset: auto; grid-area: 2 / 1; height: auto; min-height: 0;
-    margin-inline: 8px;
+    margin-inline: 10px;
   }
   ${cardSelector}[${expanded}] > ${overlay}:not(:has([data-trigger-menu], [role="dialog"])) { display: none; }
   ${cardSelector}[${expanded}] > ${overlay} :is([data-trigger-menu], [role="dialog"]) {
     position: relative; inset: auto;
-    max-height: max(0px, min(240px, calc(var(--dsh-general-panel-height) * .45),
-                calc(var(--dsh-general-panel-height) - 186px))) !important;
+    max-height: max(0px, min(228px, calc(var(--dsh-general-height) * .45),
+                 calc(var(--dsh-general-height) - 140px))) !important;
   }
-  ${cardSelector}[${expanded}] > [data-input-scroll] { grid-area: 1 / 1; }
-  [${saveMarker}] {
-    appearance: none; position: absolute; inset: auto 12px 12px auto; min-height: 44px;
-    margin: 0; padding: 0 18px; border: 0;
-    border-radius: var(--dsw-radius-md, 8px); cursor: pointer; touch-action: manipulation;
-    font: 600 14px/1.2 system-ui;
-    background: var(--dsw-alias-state-business-primary, #356ae6); color: white;
-  }
-  [${saveMarker}]:focus-visible { outline: 2px solid var(--dsw-alias-label-primary, currentColor); outline-offset: 2px; }
-  ${cardSelector}[${expanded}] [data-input-scroll] {
-    box-sizing: border-box; height: 100%; max-height: 100%; min-height: 0;
+  ${cardSelector}[${expanded}] > [data-input-scroll] {
+    grid-area: 1 / 1; min-height: 0; max-height: none;
     overflow-y: auto; overscroll-behavior: contain;
   }
   ${cardSelector}[${expanded}] [data-input-scroll] > div,
   ${cardSelector}[${expanded}] [data-composer-input] { min-height: 100%; }
-  [${heading}] {
-    position: absolute; inset: 0 0 auto; height: 40px; padding-inline: 14px;
-    display: flex; align-items: center; border-bottom: 1px solid var(--dsw-alias-border-l2, transparent);
-    font: 600 13px/1.25 system-ui; pointer-events: none;
+  [${footer}] {
+    grid-area: 3 / 1; display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding-inline: 12px;
+    color: var(--dsw-alias-label-tertiary, CanvasText);
+    font-size: var(--dsh-content-font-size-secondary, 13px);
   }
+  [${saveMarker}] {
+    appearance: none; display: inline-flex; align-items: center; justify-content: center;
+    gap: 5px; min-height: 34px; padding: 0 12px; border: 0; border-radius: 999px;
+    font: 500 var(--dsh-content-font-size-secondary, 13px)/1.2 var(--dsw-font-family, system-ui);
+    background: var(--dsw-alias-button-info-fill, Highlight);
+    color: var(--dsw-alias-label-on-color, HighlightText);
+    cursor: pointer; touch-action: manipulation;
+  }
+  @media (hover: hover) {
+    [${saveMarker}]:hover { background: var(--dsw-alias-button-info-hover, Highlight); }
+  }
+  [${saveMarker}]:focus-visible { outline: 2px solid var(--dsw-alias-label-primary, currentColor); outline-offset: 2px; }
   @media (pointer: coarse) {
     [${marker}] { width: 44px; height: 44px; }
-    ${cardSelector}[${expanded}] {
-      width: calc(var(--dsh-general-width, 100vw) - 16px);
-      --dsh-general-panel-height: min(calc(var(--dsh-general-height, 100dvh) - 24px),
-                  clamp(18rem, calc(var(--dsh-general-height, 100dvh) * .66), 30rem));
-    }
+    [${saveMarker}] { min-height: 44px; padding-inline: 15px; }
     ${cardSelector}:has(> [${marker}]:not([hidden])):not([${expanded}]) [data-input-scroll] { padding-inline-end: 50px; }
   }
 `
 const openIcon = 'M13 5h6v6m0-6-8 8M7 7H5v12h12v-2'
+const checkIcon = 'm5 12 4 4L19 6'
+
+function icon(d: string, size: number) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  for (const [key, value] of Object.entries({d, fill:'none', stroke:'currentColor', 'stroke-width':'2',
+    'stroke-linecap':'round', 'stroke-linejoin':'round'})) path.setAttribute(key, value)
+  svg.append(path)
+  return svg
+}
 
 export function mountComposer() {
   const entries = new Map<HTMLElement, ReturnType<typeof attach>>()
@@ -103,43 +115,43 @@ export function mountComposer() {
     button.type = 'button'
     button.setAttribute(marker, '')
     button.setAttribute('data-composer-overlay', '')
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
-    svg.setAttribute('width', '17')
-    svg.setAttribute('height', '17')
-    svg.setAttribute('aria-hidden', 'true')
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-    for (const [key, value] of Object.entries({fill:'none',stroke:'currentColor','stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round'})) path.setAttribute(key, value)
-    path.setAttribute('d', openIcon)
-    svg.append(path)
-    button.append(svg)
-    const title = document.createElement('div')
-    title.setAttribute(heading, '')
+    button.append(icon(openIcon, 16))
+    const bar = document.createElement('div')
+    bar.setAttribute(footer, '')
+    bar.setAttribute('data-composer-overlay', '')
+    bar.hidden = true
+    const title = document.createElement('span')
     title.setAttribute('aria-hidden', 'true')
-    title.hidden = true
     const save = document.createElement('button')
     save.type = 'button'
     save.setAttribute(saveMarker, '')
-    save.setAttribute('data-composer-overlay', '')
-    save.hidden = true
-    const geometry = () => ({
-      width: viewport?.width || window.innerWidth,
-      height: viewport?.height || window.innerHeight,
-      x: viewport?.offsetLeft || 0,
-      y: viewport?.offsetTop || 0
-    })
+    const saveLabel = document.createTextNode('')
+    save.append(icon(checkIcon, 15), saveLabel)
+    bar.append(title, save)
     const saved = new Map<string, [HTMLElement, string | null]>()
     function setAttribute(node: HTMLElement, name: string, value: string) {
       if (!saved.has(name)) saved.set(name, [node, node.getAttribute(name)])
       node.setAttribute(name, value)
     }
 
+    let native: DOMRect | undefined
     let open = false
     let composing = false
     let justComposed = 0
     function updateViewport() {
-      if (!open) return
-      const box = geometry()
+      if (!open || !native) return
+      const width = viewport?.width || window.innerWidth
+      const height = viewport?.height || window.innerHeight
+      const x = viewport?.offsetLeft || 0
+      const y = viewport?.offsetTop || 0
+      const touch = window.matchMedia('(pointer: coarse)').matches
+      const inset = touch ? 8 : 16
+      const panelWidth = Math.max(0, Math.min(width - 2 * inset, touch ? 640 : Math.max(native.width, 560)))
+      const panelHeight = Math.max(0, Math.min(height - 2 * inset, touch ? Math.max(280, height * .49) : Math.max(320, height * .52), 480))
+      const center = Math.min(x + width - inset - panelWidth / 2, Math.max(x + inset + panelWidth / 2, native.x + native.width / 2))
+      const floor = y + height - inset
+      const bottom = touch ? floor : Math.min(floor, Math.max(native.bottom, y + panelHeight + inset))
+      const box = {width: panelWidth, height: panelHeight, center, bottom}
       for (const v of vars) card.style.setProperty('--dsh-general-' + v, box[v] + 'px')
     }
     function paint() {
@@ -147,10 +159,9 @@ export function mountComposer() {
       const name = zh ? '编辑消息' : 'Edit message'
       const label = zh ? '展开编辑' : 'Expand editor'
       title.textContent = name
-      title.hidden = !open
-      save.textContent = zh ? '保存' : 'Save'
-      save.hidden = !open
-      button.hidden = open || !editor.matches(editorSelector)
+      bar.hidden = !open
+      saveLabel.data = zh ? '保存' : 'Save'
+      button.hidden = open || !editor.matches(editorSelector) || typeof card.showPopover !== 'function'
       button.setAttribute('aria-label', label)
       button.title = label
       button.setAttribute('aria-expanded', String(open))
@@ -173,8 +184,9 @@ export function mountComposer() {
       if (restoreFocus && card.isConnected && !button.hidden) button.focus({ preventScroll: true })
     }
     function show() {
-      if (open || card.hasAttribute('popover')) return
+      if (open || card.hasAttribute('popover') || typeof card.showPopover !== 'function') return
       closeActive?.(false)
+      native = card.getBoundingClientRect()
       open = true
       closeActive = close
       card.setAttribute(expanded, '')
@@ -183,13 +195,12 @@ export function mountComposer() {
       setAttribute(editor, 'enterkeyhint', 'enter')
       updateViewport()
       paint()
-      if (typeof card.showPopover === 'function') {
-        try {
-          setAttribute(card, 'popover', 'manual')
-          card.showPopover()
-        } catch {
-          card.removeAttribute('popover')
-        }
+      try {
+        setAttribute(card, 'popover', 'manual')
+        card.showPopover()
+      } catch {
+        close(false)
+        return
       }
       // Synchronous focus keeps this a trusted tap on mobile Safari.
       editor.focus({ preventScroll: true })
@@ -229,6 +240,9 @@ export function mountComposer() {
     viewport?.addEventListener('resize', updateViewport, options)
     viewport?.addEventListener('scroll', updateViewport, options)
     window.addEventListener('resize', updateViewport, options)
+    document.addEventListener('pointerdown', event => {
+      if (open && event.target instanceof Node && !card.contains(event.target)) close(false)
+    }, capture)
     card.addEventListener('keydown', event => {
       if (!open || event.key !== 'Escape' || event.defaultPrevented || isComposing(event)) return
       event.preventDefault()
@@ -261,13 +275,12 @@ export function mountComposer() {
     bindButton(button, show)
     bindButton(save, () => close())
     paint()
-    card.append(title, button, save)
-    return { editor, button, paint, release() {
+    card.append(button, bar)
+    return { editor, button, paint, close, release() {
       close(false)
       controller.abort()
-      title.remove()
+      bar.remove()
       button.remove()
-      save.remove()
     } }
   }
 
@@ -278,6 +291,7 @@ export function mountComposer() {
         entry.release()
         entries.delete(card)
       } else {
+        if (!entry.editor.matches(editorSelector) || card.closest('[data-content-phase]:not([data-content-phase="active"])')) entry.close(false)
         entry.paint()
       }
     }
@@ -290,12 +304,12 @@ export function mountComposer() {
 
   const observer = new MutationObserver(records => {
     if (frame !== null || !records.some(record => (record.type === 'attributes' &&
-      (record.target === document.documentElement || (record.target instanceof Element && record.target.matches('[data-composer-input]')))) ||
+      (record.target === document.documentElement || (record.target instanceof Element && record.target.matches('[data-composer-input], [data-content-phase]')))) ||
       [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element &&
         (node.matches(cardSelector + ', [data-composer-input], [' + marker + ']') || node.querySelector(cardSelector + ', [data-composer-input]'))))) return
     frame = window.requestAnimationFrame(() => { frame = null; reconcile() })
   })
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['lang', 'contenteditable'] })
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['lang', 'contenteditable', 'data-content-phase'] })
   reconcile()
   return () => {
     observer.disconnect()
@@ -305,4 +319,3 @@ export function mountComposer() {
     style.remove()
   }
 }
-

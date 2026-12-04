@@ -35,7 +35,7 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
       return await Promise.race([
         exit.then(({ code }) => { throw Error('DSH Web exited before startup: ' + code) }),
         new Promise((resolveAddress, reject) => {
-          timer = setTimeout(() => reject(Error('DSH Web did not announce its URL')), 30_000)
+          timer = setTimeout(() => reject(Error('DSH Web did not announce its URL: ' + buffer.replace(/token=[A-Za-z0-9_-]+/g, 'token=[redacted]'))), 30_000)
           for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
             buffer = (buffer + chunk).slice(-32_768)
             const url = buffer.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0]
@@ -157,14 +157,14 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
 - id: session-title-llm
   disabled: true
 ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
-    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',join(fixture,'store')],{env,cwd:fixture,stdio:'inherit'})
+    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
     assert.equal((await exited(install)).code,0)
     if (useSsh) {
       // Exercise the pure-JS SSH transport; do not run optional native builds.
       const settings=join(home,'profiles','web','pnpm-workspace.yaml')
       const prior=await readFile(settings,'utf8').catch(()=>'')
       await writeFile(settings,prior+'\nallowBuilds:\n  ssh2: false\n  cpu-features: false\n')
-      const add=spawn(binary,['plugin','--profile','web','add','file:'+process.env.DSH_SSH_PACKAGE,'--store-dir',join(fixture,'store')],{env,cwd:fixture,stdio:'inherit'})
+      const add=spawn(binary,['plugin','--profile','web','add','file:'+process.env.DSH_SSH_PACKAGE,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
       assert.equal((await exited(add)).code,0,'Install published @linxin666/dsh-ssh')
     }
     server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{env,cwd:workspace})

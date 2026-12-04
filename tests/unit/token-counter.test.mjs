@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mountTokenCounter} from '../lib/token-counter.js'
-import {countOutputTokens,tokenizerProfile} from '../lib/tokenizer-worker.js'
+import {mountTokenCounter} from '../../lib/token-counter.js'
+import {countOutputTokens,tokenizerProfile} from '../../lib/tokenizer-worker.js'
 
 const corpus = [
   '今天天气很好，我们用 DeepSeek 测试中文、英文和 emoji 🚀👨‍👩‍👧‍👦。',

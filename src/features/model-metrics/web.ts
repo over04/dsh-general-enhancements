@@ -1,10 +1,18 @@
+import {modelWirePath, type TokenReading, type ToolTokens, type WireSample} from '../../shared/metrics.js'
+import {activeConversations, callSelector, chatSelector, inTranscript, visible} from '../../web/conversation.js'
+
 interface Reading {
-  id: number
   total: number
   shown: number
   paintedAt?: number
-  ended?: boolean
-  label?: HTMLSpanElement
+}
+interface RequestReading {
+  id: number
+  attempt?: string
+  up: Reading
+  down: Reading
+  uploadEnded: boolean
+  ended: boolean
 }
 interface Meter {
   key: string
@@ -12,110 +20,109 @@ interface Meter {
   step: number
   allow: boolean
   toolId?: string
-  readings: Map<number, Reading>
+  wire?: RequestReading
+  output?: TokenReading
+  counters: Map<string, Reading>
   controller?: AbortController
   timer?: number
   paused?: boolean
   nativeEnded?: number
   stopped?: boolean
   finalProbe?: boolean
-  tokenFinished?: boolean
   attempt?: string
   retryOf?: string
+  retryWireId?: number
 }
-interface ToolTokens {call: string; count: number}
-interface OutputCounts {reasoning: number; text: number; tools: ToolTokens[]; profile?: string}
-interface TokenReading extends OutputCounts {attempt: string; finished: boolean}
-interface WireSample {id: number; bytes: number; ended: boolean}
+type BrowserWireSample = Omit<WireSample, 'attempt'> & {attempt?: string}
 interface SessionRecord {
   id: string
   source: DshToolEventSource
-  output: Map<string, OutputCounts>
   meters: Map<string, Meter>
   detach(): void
 }
-type DecoratedCount = ['reasoning' | 'text' | 'tool', number, string | undefined]
+interface PaintJob {reading: Reading; format: (n: number) => string}
+const newReading = (): Reading => ({total: 0, shown: 0})
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+const attemptId = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v) : undefined
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function readMetrics(raw: unknown): {samples: WireSample[]; tokens?: TokenReading} {
+function readMetrics(raw: unknown): {samples: BrowserWireSample[]; tokens?: TokenReading} {
   if (!isRecord(raw)) return {samples: []}
-  const samples: WireSample[] = []
+  const samples: BrowserWireSample[] = []
   if (Array.isArray(raw.samples)) for (const item of raw.samples) {
-    if (!isRecord(item) || typeof item.id !== 'number' || typeof item.bytes !== 'number' ||
-        !Number.isSafeInteger(item.id) || !Number.isSafeInteger(item.bytes) || item.bytes < 1) continue
-    samples.push({id: item.id, bytes: item.bytes, ended: item.ended === true})
+    if (!isRecord(item) || !count(item.id) || !count(item.bytes)) continue
+    const sent = count(item.sent) ? item.sent : 0
+    if (!item.bytes && !sent) continue
+    samples.push({id: item.id, attempt: attemptId(item.attempt), bytes: item.bytes, sent,
+      uploadEnded: item.uploadEnded === true, ended: item.ended === true})
   }
   const value = raw.tokens
-  if (!isRecord(value) || typeof value.attempt !== 'string' ||
-      typeof value.reasoning !== 'number' || !Number.isSafeInteger(value.reasoning) ||
-      typeof value.text !== 'number' || !Number.isSafeInteger(value.text)) return {samples}
+  if (!isRecord(value) || !count(value.reasoning) || !count(value.text)) return {samples}
+  const attempt = attemptId(value.attempt)
+  if (attempt === undefined) return {samples}
   const tools: ToolTokens[] = []
   if (Array.isArray(value.tools)) for (const item of value.tools) {
     if (isRecord(item) && typeof item.call === 'string' && typeof item.count === 'number' &&
         Number.isSafeInteger(item.count) && item.count > 0) tools.push({call: item.call, count: item.count})
   }
-  return {samples, tokens: {attempt: value.attempt, reasoning: value.reasoning, text: value.text, tools,
+  return {samples, tokens: {attempt, reasoning: value.reasoning, text: value.text, tools,
     finished: value.finished === true, profile: typeof value.profile === 'string' ? value.profile : undefined}}
 }
 
-// Count only incremental model arguments from DSH's existing session feed.
+// The host counts; the browser only binds and animates numeric readings.
 export function mountModelMetrics(sessions: DshToolSessions) {
   const marker = 'data-dsh-general-request-bytes'
   const tokenMarker = 'data-dsh-general-output-tokens'
   const assistantSelector = '[data-chat-flow-kind="assistant-step"][data-chat-node-key]'
-  const outputBySession = new Map<string, Map<string, OutputCounts>>()
-  const callSelector = '[data-chat-call-id]'
-  const chatSelector = '[data-conversation-content][data-conversation-session]'
+  const uploadMarker = 'data-dsh-general-upload-bytes'
   const thinkHeader = '[data-variant="think"] [data-disclosure-header]'
   const metaSelector = '[data-dsh-general-request-meta]'
-  const byteSelector = '[' + marker + ']'
+  const railSelector = '[data-dsh-general-metric-rail]'
+  const wrappers = metaSelector + ', ' + railSelector
+  const rowSelector = ':is([data-disclosure-header], [data-sample])'
   const records = new Map<string, SessionRecord>()
   const metersBySession = new Map<string, Map<string, Meter>>()
   const style = document.createElement('style')
-  style.textContent = `
-    [${marker}], [${tokenMarker}] {
-      flex: none; min-width: 0;
-      font: 400 .75rem/1.2 var(--dsw-font-family, system-ui);
-      font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end;
-      color: var(--dsw-alias-label-secondary, #707770); pointer-events: none;
+  style.textContent =     `
+    :is([${marker}], [${uploadMarker}], [${tokenMarker}]) {
+      flex: none; font: 400 .75rem/1.2 var(--dsw-font-family, system-ui);
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+      color: var(--dsw-alias-label-secondary, #707770);
+      direction: ltr; unicode-bidi: isolate; text-align: end;
     }
-    [${marker}] { order: 1; inline-size: 11ch; max-inline-size: 38%; overflow: hidden; text-overflow: ellipsis; }
-    ${metaSelector} {
-      display: flex; justify-content: flex-end; align-items: center; gap: 6px;
-      margin: 0 0 4px;
+    [${tokenMarker}] { order: 0; }
+    [${uploadMarker}] { order: 1; }
+    [${marker}] { order: 2; }
+    :is(${wrappers}) {
+      display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 6px;
     }
-    [data-dsh-general-request-meta] > [${marker}] { inline-size: auto; }
-    [data-disclosure-header]:has(> [${marker}], > [${tokenMarker}="reasoning"]) > [data-disclosure-row] {
-      flex: 1 1 0; min-inline-size: 0;
+    ${metaSelector} { margin-block-end: 4px; }
+    ${rowSelector}:has(> ${railSelector}) { display: flex; align-items: center; column-gap: 6px; }
+    [data-disclosure-header]:has(> ${railSelector}) > [data-disclosure-row] { flex: 1 1 0; min-inline-size: 0; }
+    ${railSelector} { order: 1; margin-inline-start: auto; }
+    ${rowSelector}:has(> ${railSelector}) > :is([data-dsh-general-tool-duration], [data-dsh-general-interrupt]) {
+      margin-inline-start: 0;
     }
-    [data-disclosure-header] > :is([${marker}], [${tokenMarker}="reasoning"], [${tokenMarker}="tool"]),
-    [data-sample] > [${tokenMarker}="tool"] { margin-inline-start: 8px; }
-    [data-disclosure-header]:has(> [${tokenMarker}="tool"]) > [data-disclosure-row] {
-      flex: 1 1 0; min-inline-size: 0;
+    :is([${marker}="live"], [${uploadMarker}="live"], [data-dsh-general-token-live]) {
+      animation: dsh-general-metric-breathe 2.4s ease-in-out infinite;
     }
-    [${tokenMarker}="tool"] { order: 1; }
-    [${marker}="live"] { animation: dsh-general-bytes-breathe 2.4s ease-in-out infinite; }
-    @keyframes dsh-general-bytes-breathe {
+    @keyframes dsh-general-metric-breathe {
       0%, 100% { opacity: .6; }
       50% { opacity: 1; }
     }
     @media (prefers-reduced-motion: reduce) {
-      [${marker}="live"] { animation: none; }
+      :is([${marker}], [${uploadMarker}], [${tokenMarker}]) { animation: none; }
     }
   `
   document.head.append(style)
+  let frame: number | null = null
   let animation: number | null = null
   let dead = false
-  let mountedLabels = new Set<Element>()
-  const visible = (node: Element) => !node.closest(
-    '[hidden], [inert], [aria-hidden="true"], [data-turn-process-hidden="true"], ' +
-    '[data-turn-process-inline="true"], [data-chat-motion="collapse"]',
-  ) && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
-  const inTranscript = (node: Element, chat: Element) => node.closest(chatSelector) === chat &&
-    !node.closest('[data-chat-turn-spacer], [data-turn-tail], [data-chat-flow-kind="turn-tail"], [data-composer-seat]')
+  let mountedLabels = new Set<HTMLSpanElement>()
+  const painting = new Map<HTMLSpanElement, PaintJob>()
   const format = (bytes: number) => bytes < 1000 ? Math.floor(bytes) + ' B' : (Math.floor(bytes / 100) / 10).toFixed(1) + ' KB'
 
   const stepKey = (turn: number, step: number) => '14:assistant-step' + turn + ':' + step
@@ -141,21 +148,20 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     void poll(record, meter, meter.controller)
   }
 
-  function pruneReadings(desired: Set<Element>) {
-    // Also release labels in native subtrees that were removed wholesale.
-    for (const label of mountedLabels) if (!desired.has(label)) label.remove()
-    mountedLabels = desired
-    for (const label of document.querySelectorAll(byteSelector)) {
-      if (!desired.has(label)) label.remove()
+  function pruneReadings(desired: Set<HTMLSpanElement>) {
+    for (const label of mountedLabels) if (!desired.has(label)) {
+      painting.delete(label)
+      label.remove()
     }
-    document.querySelectorAll(metaSelector + ':empty').forEach(seat => seat.remove())
+    mountedLabels = desired
+    document.querySelectorAll(metaSelector + ':empty, ' + railSelector + ':empty').forEach(seat => seat.remove())
   }
 
   function follow(record: SessionRecord, turn: number, step: number) {
     const key = stepKey(turn, step)
     let meter = record.meters.get(key)
     if (!meter) {
-      meter = { key, turn, step, allow: true, readings: new Map() }
+      meter = { key, turn, step, allow: true, counters: new Map() }
       record.meters.set(key, meter)
     }
     if (meter.allow) startPolling(record, meter)
@@ -171,7 +177,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   }
 
   function tokenFormat(n: number) {
-    n = Math.max(1, Math.floor(n))
+    n = Math.floor(n)
     if (n < 1000) return String(n)
     const scale = n < 1000000 ? 1000 : 1000000
     return (Math.floor(n * 10 / scale) / 10).toFixed(1) + (scale === 1000 ? 'K' : 'M')
@@ -211,7 +217,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     // Short responses can settle before the live step opened a poll.
     // A settlement observed on this page is not an old history replay.
     const meter = existing ?? follow(record, turn, step)
-    if (!meter.controller && !meter.readings.size && !meter.finalProbe) {
+    if (!meter.controller && !meter.wire && !meter.finalProbe) {
       meter.finalProbe = true
       meter.allow = true
       follow(record, turn, step)
@@ -227,7 +233,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       if (document.hidden) return
       const event = change.entry?.event
       if (event?.type === 'assistant/message') settleStep(record, event.data.turn, event.data.step)
-      for (const meter of record.meters.values()) if (meter.attempt === change.attemptId) {
+      for (const meter of record.meters.values()) if (meter.attempt === String(change.attemptId)) {
         meter.nativeEnded ??= performance.now()
         meter.allow = false
       }
@@ -256,12 +262,14 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         }
       }
       if (event.type === 'llm/retry' && typeof turn === 'number' && typeof step === 'number') {
-        record.output.delete(stepKey(turn, step))
         const meter = record.meters.get(stepKey(turn, step))
         if (meter) {
-          meter.retryOf = meter.attempt
+          meter.retryOf = meter.attempt ?? meter.output?.attempt ?? meter.wire?.attempt
+          meter.retryWireId = meter.wire?.id ?? meter.retryWireId
           meter.attempt = undefined
-          meter.tokenFinished = false
+          meter.output = undefined
+          meter.wire = undefined
+          meter.counters.clear()
           meter.toolId = undefined
           meter.allow = true
           meter.nativeEnded = undefined
@@ -272,7 +280,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       if (event.type !== 'assistant/live-chunk' || typeof turn !== 'number' || typeof step !== 'number') continue
       const { attemptId, chunk } = event.data
       const meter = follow(record, turn, step)
-      meter.attempt = attemptId
+      meter.attempt = attemptId === undefined ? undefined : String(attemptId)
       if (chunk?.type === 'tool-call-delta' && chunk.id) meter.toolId ??= String(chunk.id)
       changed = true
     }
@@ -282,7 +290,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   async function poll(record: SessionRecord, meter: Meter, controller: AbortController) {
     if (controller.signal.aborted) return
     try {
-      const url = new URL('api/dsh-general-enhancements/model-wire', document.baseURI)
+      const url = new URL(modelWirePath.slice(1), document.baseURI)
       url.searchParams.set('session', record.id)
       url.searchParams.set('turn', String(meter.turn))
       url.searchParams.set('step', String(meter.step))
@@ -292,147 +300,122 @@ export function mountModelMetrics(sessions: DshToolSessions) {
       const result = response.ok ? await response.json() : {}
       if (controller.signal.aborted) return
       const {samples, tokens} = readMetrics(result)
-      if (tokens && tokens.attempt !== meter.retryOf &&
-          (meter.attempt === undefined || tokens.attempt === meter.attempt) &&
-          Number.isSafeInteger(tokens.reasoning) && Number.isSafeInteger(tokens.text)) {
-        meter.tokenFinished = tokens.finished === true
-        record.output.set(meter.key,{reasoning:tokens.reasoning,text:tokens.text,tools:tokens.tools,profile:tokens.profile})
-      }
-      for (const sample of samples) {
-        if (!Number.isSafeInteger(sample.id) || !Number.isSafeInteger(sample.bytes) || sample.bytes < 1) continue
-        const item: Reading = meter.readings.get(sample.id) ?? { id: sample.id, total: 0, shown: 0 }
-        if (sample.bytes < item.total) continue
-        item.total = sample.bytes
-        item.ended = sample.ended
-        meter.readings.set(sample.id, item)
+      const matchesAttempt = (attempt: string) => attempt !== meter.retryOf &&
+        (meter.attempt === undefined || attempt === meter.attempt)
+      if (tokens && matchesAttempt(tokens.attempt)) meter.output = tokens
+      const sample = samples.filter(item => item.id > (meter.retryWireId ?? 0) &&
+        (item.attempt === undefined || matchesAttempt(item.attempt)))
+        .reduce<BrowserWireSample | undefined>((latest, next) => !latest || next.id > latest.id ? next : latest, undefined)
+      if (sample && (!meter.wire || sample.id >= meter.wire.id)) {
+        const reading = meter.wire?.id === sample.id ? meter.wire : {
+          id: sample.id, attempt: sample.attempt, up: newReading(), down: newReading(), uploadEnded: false, ended: false,
+        }
+        reading.up.total = Math.max(reading.up.total, sample.sent)
+        reading.down.total = Math.max(reading.down.total, sample.bytes)
+        reading.uploadEnded ||= sample.uploadEnded || sample.ended
+        reading.ended ||= sample.ended
+        meter.wire = reading
       }
       schedule()
     } catch { /* This counter must not affect execution. */ }
     if (controller.signal.aborted) return
     if (meter.nativeEnded !== undefined) {
       const elapsed = performance.now() - meter.nativeEnded
-      if (elapsed > 8000 || (meter.tokenFinished &&
-        (elapsed > 2500 || (meter.readings.size && [...meter.readings.values()].every(item => item.ended))))) {
+      if (elapsed > 8000 || (meter.output?.finished &&
+        (elapsed > 2500 || meter.wire?.ended))) {
         halt(meter)
         return
       }
     }
-    if (!controller.signal.aborted) meter.timer = window.setTimeout(() => poll(record, meter, controller), meter.readings.size ? 180 : 100)
+    if (!controller.signal.aborted) meter.timer = window.setTimeout(() => poll(record, meter, controller), meter.wire ? 160 : 100)
   }
 
-  function paint(call: Reading, label: HTMLSpanElement, now: number) {
-    // Polling only changes total. This frame owns shown, including after
-    // the server settles. Clamp elapsed time so a stalled frame or a
-    // background tab does not turn a delayed update into a jump.
-    const dt = call.paintedAt === undefined ? 0 : Math.min(24, Math.max(0, now - call.paintedAt))
-    call.paintedAt = now
-    const remaining = call.total - call.shown
-    if (remaining > 0 && dt > 0) {
-      const visualUnit = call.shown < 1000 ? 1 : 100
-      const change = Math.max(remaining * -Math.expm1(-dt / 200), visualUnit * dt / 24)
-      call.shown = change >= remaining ? call.total : call.shown + change
+  function paintFrame(now: number) {
+    animation = null
+    for (const [label, {reading, format}] of painting) {
+      if (!label.isConnected) { painting.delete(label); continue }
+      const dt = reading.paintedAt === undefined ? 0 : Math.min(24, Math.max(0, now - reading.paintedAt))
+      reading.paintedAt = now
+      const remaining = reading.total - reading.shown
+      const unit = reading.shown < 1000 ? 1 : 10 ** (Math.floor(Math.log10(reading.shown)) - 1)
+      const change = Math.max(Math.abs(remaining) * -Math.expm1(-dt / 200), unit * dt / 24)
+      reading.shown += Math.abs(remaining) <= change ? remaining : Math.sign(remaining) * change
+      const text = format(reading.shown)
+      if (label.textContent !== text) label.textContent = text
+      if (reading.shown === reading.total) {
+        reading.paintedAt = undefined
+        painting.delete(label)
+      }
     }
-    const value = '↓ ' + format(call.shown)
-    if (label.textContent !== value) label.textContent = value
-    return call.shown < call.total
-  }
-
-  function makeLabel(status: 'live' | 'settled') {
-    const label = document.createElement('span')
-    label.setAttribute(marker, status)
-    label.setAttribute('aria-hidden', 'true')
-    return label
+    if (painting.size) animation = window.requestAnimationFrame(paintFrame)
   }
 
   function metricSeat(node: Element) {
-    let seat = node.querySelector(':scope > ' + metaSelector)
-    if (!seat) {
-      seat = document.createElement('div')
-      seat.setAttribute('data-dsh-general-request-meta', '')
-    }
-    if (node.firstElementChild !== seat) node.prepend(seat)
+    const response = node.matches(assistantSelector)
+    const attr = response ? 'data-dsh-general-request-meta' : 'data-dsh-general-metric-rail'
+    const existing = node.querySelector(':scope > [' + attr + ']')
+    if (existing) return existing
+    const seat = document.createElement(response ? 'div' : 'span')
+    seat.setAttribute(attr, '')
+    if (response) node.prepend(seat)
+    else node.append(seat)
     return seat
   }
 
-  function renderTokens(chat: Element, values: ReadonlyMap<string, OutputCounts>) {
-    const desired = new Map<Element, DecoratedCount>()
-    for (const node of chat.querySelectorAll(assistantSelector)) {
-      if (node.closest(chatSelector) !== chat) continue
-      const counts = values.get(node.getAttribute('data-chat-node-key') ?? '')
-      if (!counts) continue
-      const part = node.getAttribute('data-chat-group-part')
-      if (counts.reasoning && part !== 'response') {
-        const headers = node.querySelectorAll(thinkHeader)
-        if (headers.length) desired.set(headers[headers.length - 1], ['reasoning', counts.reasoning, counts.profile])
-      }
-      if (counts.text && part !== 'reasoning') desired.set(metricSeat(node), ['text', counts.text, counts.profile])
+  function decorate(anchor: Element, attr: string, kind: string, reading: Reading, title: string,
+    format: PaintJob['format'], desired: Set<HTMLSpanElement>) {
+    const seat = metricSeat(anchor)
+    let label = seat.querySelector<HTMLSpanElement>(':scope > [' + attr + ']')
+    if (!label) {
+      label = document.createElement('span')
+      seat.append(label)
     }
-    const toolCounts = new Map<string, DecoratedCount>()
-    for (const counts of values.values()) if (Array.isArray(counts.tools)) {
-      for (const item of counts.tools) if (typeof item.call === 'string' && Number.isSafeInteger(item.count) && item.count>0) {
-        toolCounts.set(item.call,['tool',item.count,counts.profile])
-      }
-    }
-    if (toolCounts.size) for (const root of chat.querySelectorAll(callSelector)) {
-      if (root.closest(chatSelector) !== chat) continue
-      const count = toolCounts.get(root.getAttribute('data-chat-call-id') ?? '')
-      if (!count) continue
-      const owned = (node: Element) => node.closest(callSelector) === root
-      const header = [...root.querySelectorAll('[data-disclosure-header]')].find(owned)
-        ?? [...root.querySelectorAll('[data-sample][data-state]')].find(owned)
-      if (header) desired.set(header,count)
-    }
-    for (const label of chat.querySelectorAll('[' + tokenMarker + ']')) {
-      if (label.closest(chatSelector) === chat && (!label.parentElement || !desired.has(label.parentElement))) label.remove()
-    }
-    for (const [parent, [kind, count, profile]] of desired) {
-      let label = parent.querySelector<HTMLSpanElement>(':scope > [' + tokenMarker + ']')
-      if (!label) {
-        label = document.createElement('span')
-        label.setAttribute(tokenMarker, kind)
-        parent.append(label)
-      }
-      const zh = (document.documentElement.lang || '').startsWith('zh')
-      const title = kind === 'tool'
-        ? profile==='fallback'
-          ? (zh ? '工具调用 token（通用分词估算）' : 'Tool-call tokens (generic tokenizer)')
-          : (zh ? '工具调用 token（按模型分词估算）' : 'Tool-call tokens (model tokenizer)')
-        : profile==='fallback'
-          ? (zh ? '累计 token（通用分词估算）' : 'Estimated tokens (generic tokenizer)')
-          : (zh ? '累计 token（按模型分词估算）' : 'Estimated tokens (model tokenizer)')
-      if (label.title !== title) label.title = title
-      const value = '≈' + tokenFormat(count)
-      if (label.textContent !== value) label.textContent = value
-    }
+    if (label.getAttribute(attr) !== kind) label.setAttribute(attr, kind)
+    if (label.title !== title) label.title = title
+    const text = format(reading.shown)
+    if (label.textContent !== text) label.textContent = text
+    if (reading.shown !== reading.total) {
+      painting.set(label, {reading, format})
+      if (animation === null) animation = window.requestAnimationFrame(paintFrame)
+    } else painting.delete(label)
+    desired.add(label)
+    return label
+  }
+
+  function token(anchor: Element, meter: Meter, key: string, kind: 'reasoning' | 'text' | 'tool', value: number,
+    desired: Set<HTMLSpanElement>) {
+    if (!value || !meter.output) return
+    const reading = meter.counters.get(key) ?? newReading()
+    reading.total = value
+    meter.counters.set(key, reading)
+    const zh = (document.documentElement.lang || navigator.language).startsWith('zh')
+    const fallback = meter.output.profile === 'fallback'
+    const title = zh ? (kind === 'tool' ? '工具调用 Token' : '输出 Token') + (fallback ? '（通用分词估算）' : '（按模型分词估算）') :
+      (kind === 'tool' ? 'Tool-call tokens' : 'Output tokens') + (fallback ? ' (generic tokenizer)' : ' (model tokenizer)')
+    const label = decorate(anchor, tokenMarker, kind, reading, title, n => '≈' + tokenFormat(n), desired)
+    label.toggleAttribute('data-dsh-general-token-live', !meter.output.finished && !meter.stopped)
   }
 
   function reconcile() {
-    animation = null
+    frame = null
     if (dead) return
     const views = new Map<string, Element>()
-    if (!document.hidden) for (const chat of document.querySelectorAll(chatSelector)) {
-      if (!visible(chat) || chat.matches('[data-content-phase]:not([data-content-phase="active"])')) continue
-      const id = chat.getAttribute('data-conversation-session')
-      if (!id || views.has(id)) continue
+    for (const [id, chat] of activeConversations()) {
       const source = sessions.binding(id)?.eventSource
       if (!source) continue
       views.set(id, chat)
       if (records.get(id)?.source !== source) {
         const previous = records.get(id)
         if (previous) { previous.detach(); pausePolling(previous) }
-        let output = outputBySession.get(id)
-        if (!output) outputBySession.set(id, output = new Map())
         let meters = metersBySession.get(id)
         if (!meters) metersBySession.set(id, meters = new Map())
-        const record: SessionRecord = {id, source, output, meters, detach: () => unsubscribe()}
+        const record: SessionRecord = {id, source, meters, detach: () => unsubscribe()}
         const unsubscribe = source.subscribe(() => consume(record, source.getSnapshot().change))
         records.set(id, record)
         resumeSteps(record)
       }
     }
-    let animating = false
-    const desired = new Set<Element>()
-    const now = performance.now()
+    const desired = new Set<HTMLSpanElement>()
     for (const [id, record] of records) {
       const chat = views.get(id)
       if (!chat) {
@@ -441,8 +424,6 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         records.delete(id)
         continue
       }
-      if (record.output.size || chat.querySelector('[' + tokenMarker + ']'))
-        renderTokens(chat, record.output)
       if (!record.meters.size) continue
       const responses = new Map<string, Element>()
       const reasoning = new Map<string, Element>()
@@ -469,43 +450,53 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         const id = node.getAttribute('data-chat-call-id')
         if (!id) continue
         // A duplicated call id (even on a folded row) is not a safe anchor.
-        const header = !tools.has(id) && visible(node)
-          ? [...node.querySelectorAll('[data-disclosure-header]')].find(header =>
-            header.closest(callSelector) === node && inTranscript(header, chat) && visible(header))
-          : undefined
+        const owned = (header: Element) => header.closest(callSelector) === node && visible(header)
+        const header = !tools.has(id) && visible(node) ?
+          [...node.querySelectorAll('[data-program-call] [data-disclosure-header], [data-disclosure-header]')].find(owned)
+          ?? [...node.querySelectorAll('[data-sample][data-state]')].find(owned) : undefined
         tools.set(id, header ?? null)
       }
       for (const meter of record.meters.values()) {
-        const item = [...meter.readings.values()].at(-1)
-        if (!item) continue
-        // Only mount on this session's exact step or its first tool call.
-        // While neither is present, keep the bytes in memory, not in the flow.
-        const tool = meter.toolId ? tools.get(meter.toolId) : undefined
-        const toolTurn = tool?.closest('[data-chat-turn]')?.getAttribute('data-chat-turn')
-        let anchor = reasoning.get(meter.key) ?? responses.get(meter.key)
-          ?? (toolTurn == null || toolTurn === String(meter.turn) ? tool : undefined)
-        if (!anchor) continue
-        if (anchor.matches(assistantSelector)) anchor = metricSeat(anchor)
-        const label = item.label ??= makeLabel('live')
-        const state = item.ended || meter.stopped || (!meter.controller && meter.nativeEnded !== undefined) ? 'settled' : 'live'
-        if (label.getAttribute(marker) !== state) label.setAttribute(marker, state)
-        if (!label.hasAttribute('data-dsh-general-request-id')) label.setAttribute('data-dsh-general-request-id', String(item.id))
-        const exact = item.total + ' B'
-        if (label.title !== exact) label.title = exact
-        animating = paint(item, label, now) || animating
-        if (label.parentNode !== anchor) anchor.append(label)
-        desired.add(label)
+        const header = reasoning.get(meter.key)
+        const response = responses.get(meter.key)
+        const toolAt = (id: string) => {
+          const tool = tools.get(id)
+          const turn = tool?.closest('[data-chat-turn]')?.getAttribute('data-chat-turn')
+          return turn == null || turn === String(meter.turn) ? tool : undefined
+        }
+        if (meter.output) {
+          if (header) token(header, meter, 'reasoning', 'reasoning', meter.output.reasoning, desired)
+          if (response) token(response, meter, 'text', 'text', meter.output.text, desired)
+          for (const entry of meter.output.tools) {
+            const tool = toolAt(entry.call)
+            if (tool) token(tool, meter, 'tool:' + entry.call, 'tool', entry.count, desired)
+          }
+        }
+        const item = meter.wire
+        // An unrendered step never claims another request's transcript row.
+        const anchor = header ?? response ?? (meter.toolId ? toolAt(meter.toolId) : undefined)
+        if (!item || !anchor) continue
+        const settled = item.ended || meter.stopped || (!meter.controller && meter.nativeEnded !== undefined)
+        for (const [attr, arrow, reading, done] of [
+          [uploadMarker, '↑ ', item.up, settled || item.uploadEnded],
+          [marker, '↓ ', item.down, settled],
+        ] as const) {
+          if (!reading.total) continue
+          const label = decorate(anchor, attr, done ? 'settled' : 'live', reading, reading.total + ' B',
+            n => arrow + format(n), desired)
+          const id = String(item.id)
+          if (label.getAttribute('data-dsh-general-request-id') !== id) label.setAttribute('data-dsh-general-request-id', id)
+        }
       }
     }
     pruneReadings(desired)
-    if (animating) schedule()
   }
 
   function schedule() {
-    if (!dead && animation === null) animation = window.requestAnimationFrame(reconcile)
+    if (!dead && frame === null) frame = window.requestAnimationFrame(reconcile)
   }
   const ownerSelector = assistantSelector + ', ' + callSelector
-  const selector = chatSelector + ', ' + ownerSelector + ', [data-disclosure-header], ' + byteSelector
+  const selector = chatSelector + ', ' + ownerSelector + ', [data-disclosure-header], [data-sample], ' + wrappers
   const observer = new MutationObserver(changes => {
     if (changes.some(change => change.type === 'attributes' ||
         [...change.addedNodes, ...change.removedNodes].some(node => node instanceof Element &&
@@ -532,12 +523,11 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     dead = true
     observer.disconnect()
     document.removeEventListener('visibilitychange', visibilityChanged)
+    if (frame !== null) window.cancelAnimationFrame(frame)
     if (animation !== null) window.cancelAnimationFrame(animation)
     for (const record of records.values()) { record.detach(); pausePolling(record) }
     window.removeEventListener('resize', schedule)
     pruneReadings(new Set())
-    document.querySelectorAll('[' + tokenMarker + '], ' + metaSelector).forEach(label => label.remove())
     style.remove()
   }
 }
-

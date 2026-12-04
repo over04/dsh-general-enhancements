@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isSshService, makeSshInterrupt, type RemoteExecution } from './ssh-interrupt.js'
-import { object, validId, type Execution, type HostScope } from './contracts.js'
+import { object, validId, type Execution, type HostScope } from '../../shared/host.js'
 
 interface Entry {
   outer: boolean
