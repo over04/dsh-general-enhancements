@@ -7,7 +7,8 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {devices,webkit} from 'playwright-core'
 
-const binary=process.env.DSH_BIN ?? 'dsh'
+const binary = process.env.DSH_CLI ? process.execPath : process.env.DSH_BIN ?? 'dsh'
+const cliArgs = process.env.DSH_CLI ? [process.env.DSH_CLI] : []
 const spec=process.env.DSH_PLUGIN_SPEC ?? 'file:'+resolve(new URL('..',import.meta.url).pathname)
 const sel={
   preview:'[data-dsh-general-tool-preview]',
@@ -73,9 +74,9 @@ test('Tool summaries, previews and elapsed time coexist in DSH Web',{timeout:150
 - id: session-title-llm
   disabled: true
 `)
-    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{cwd:fixture,env,stdio:'inherit'})
+    const install=spawn(binary, [...cliArgs, 'plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{cwd:fixture,env,stdio:'inherit'})
     assert.equal(await exited(install),0)
-    server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{cwd:work,env})
+    server=spawn(binary, [...cliArgs, 'web','--patch',patch,'--port','0','--no-open'],{cwd:work,env})
     const url=await new Promise((resolveUrl,reject)=>{
       let text=''
       const timeout=setTimeout(()=>reject(new Error('DSH Web exited or failed to start')),30_000)

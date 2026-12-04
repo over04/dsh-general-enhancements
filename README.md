@@ -1,14 +1,10 @@
-<h1 align="center">DSH 通用增强</h1>
+# DSH 通用增强
 
-<p align="center">适用于桌面和移动浏览器的 DSH 通用增强。</p>
+适用于桌面和移动浏览器的 DSH 通用增强。
 
-<p align="center">
-  <a href="#功能"><img alt="平台：DSH Web" src="https://img.shields.io/badge/DSH-Web-2563eb"></a>
-  <a href="#git-安装"><img alt="安装方式：Git" src="https://img.shields.io/badge/%E5%AE%89%E8%A3%85-Git-047857"></a>
-  <a href="https://github.com/over04/dsh-general-enhancements/blob/dev/docs/dev/compatibility.md"><img alt="兼容性报告" src="https://img.shields.io/badge/%E5%85%BC%E5%AE%B9%E6%80%A7-%E6%B5%8B%E8%AF%95%E6%8A%A5%E5%91%8A-6d28d9"></a>
-</p>
-
-<p align="center"><a href="#功能">功能</a> · <a href="#git-安装">Git 安装</a></p>
+[![DSH Web](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Web-2563eb)](#功能)
+[![Git 安装](https://img.shields.io/badge/%E5%AE%89%E8%A3%85-Git-047857)](#git-安装)
+[![DSH >=0.2.2-rc.5 <0.3.0-0](https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.5%20%3C0.3.0--0-6d28d9)](docs/compatibility.md)
 
 ## 功能
 
@@ -23,10 +19,8 @@
 
 ## Git 安装
 
-安装 Web profile 的开发预览：
-
 ```sh
 dsh plugin --profile web add git+https://github.com/over04/dsh-general-enhancements.git#dev
 ```
 
-[兼容性报告](https://github.com/over04/dsh-general-enhancements/blob/dev/docs/dev/compatibility.md) · [插件图标](https://github.com/over04/dsh-general-enhancements/blob/main/docs/icon.svg)
+[兼容性报告](https://github.com/over04/dsh-general-enhancements/blob/dev/docs/compatibility.md) · [插件图标](https://github.com/over04/dsh-general-enhancements/blob/main/docs/icon.svg)

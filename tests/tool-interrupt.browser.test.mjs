@@ -11,7 +11,8 @@ import { join, resolve } from 'node:path'
 import { devices, webkit } from 'playwright-core'
 import { createGzip, constants as zlib } from 'node:zlib'
 
-const binary = process.env.DSH_BIN ?? 'dsh'
+const binary = process.env.DSH_CLI ? process.execPath : process.env.DSH_BIN ?? 'dsh'
+const cliArgs = process.env.DSH_CLI ? [process.env.DSH_CLI] : []
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
 test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
@@ -157,17 +158,17 @@ test('tool interruption and pending input in DSH Web', { timeout: 150_000 }, asy
 - id: session-title-llm
   disabled: true
 ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
-    const install=spawn(binary,['plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
+    const install=spawn(binary, [...cliArgs, 'plugin','--profile','web','add',spec,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
     assert.equal((await exited(install)).code,0)
     if (useSsh) {
       // Exercise the pure-JS SSH transport; do not run optional native builds.
       const settings=join(home,'profiles','web','pnpm-workspace.yaml')
       const prior=await readFile(settings,'utf8').catch(()=>'')
       await writeFile(settings,prior+'\nallowBuilds:\n  ssh2: false\n  cpu-features: false\n')
-      const add=spawn(binary,['plugin','--profile','web','add','file:'+process.env.DSH_SSH_PACKAGE,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
+      const add=spawn(binary, [...cliArgs, 'plugin','--profile','web','add','file:'+process.env.DSH_SSH_PACKAGE,'--store-dir',(process.env.DSH_TEST_STORE ?? join(fixture, 'store'))],{env,cwd:fixture,stdio:'inherit'})
       assert.equal((await exited(add)).code,0,'Install published @linxin666/dsh-ssh')
     }
-    server=spawn(binary,['web','--patch',patch,'--port','0','--no-open'],{env,cwd:workspace})
+    server=spawn(binary, [...cliArgs, 'web','--patch',patch,'--port','0','--no-open'],{env,cwd:workspace})
     serverExit=exited(server)
     const url=await boot(server,serverExit)
     browser=await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
