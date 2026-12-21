@@ -45,6 +45,64 @@ async function layout(page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 }
 
+for (const mode of ['desktop', 'mobile']) test(mode + ': Bash keeps timing and interrupt beside the title and token count', async t => {
+  const title = '<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' +
+    '推送 dev 分支并核验远程提交哈希'.repeat(5) + '</span>'
+  const card = '<div data-sample="bash" data-state="running" style="display:flex;flex-direction:column">' +
+    '<div style="display:flex;flex-direction:column;width:100%"><div data-disclosure-header>' +
+    '<div data-disclosure-row style="display:flex;height:24px">' + title + '</div></div>' +
+    '<div id="terminal" hidden>output</div></div></div>'
+  const page = await fixture(t, mode, chat('active', call('first', card)), route => reply(route, one()))
+  await page.route(base + '/api/dsh-general-enhancements/tool-deadline*', route =>
+    reply(route, [{callId:'first', startedAt:Date.now() - 1000, timeoutMs:45000}]))
+  await page.route(base + '/api/dsh-general-enhancements/model-wire*', route => reply(route, {
+    samples:[], tokens:{attempt:'1', reasoning:0, text:0, tools:[{call:'first', count:149}], finished:true},
+  }))
+  await page.evaluate(() => {
+    document.documentElement.lang = 'zh-CN'
+    const entries = ['step/start','tool/call'].map(type => ({event:{type, time:Date.now() - 1000,
+      data:{turn:1, step:1, callId:'first'}}}))
+    const eventSource = {getSnapshot:() => ({entries}), subscribe:() => () => {}}
+    const sessions = {binding:() => ({eventSource})}
+    window.__ModuleLoader__ = {load({chunk, factory}) {
+      if (chunk) return factory().mount(sessions)
+      factory().apply({effect() {}, inject(uses, apply) {
+        if (uses[0] === 'sessions') apply({sessions, effect(mount, name) {
+          if (name === 'dsh-general-model-metrics') mount()
+        }})
+      }})
+    }}
+  })
+  await page.addScriptTag({path:bundle})
+  await page.addScriptTag({path:fileURLToPath(new URL('../lib/client.toolduration.js', import.meta.url))})
+  const button = page.locator(marker)
+  const timing = page.locator('[data-dsh-general-tool-duration]')
+  const tokens = page.locator('[data-dsh-general-metric-rail]')
+  async function checkRow(selector) {
+    const row = page.locator(selector)
+    await timing.filter({hasText:'45秒'}).waitFor()
+    await tokens.filter({hasText:'≈149'}).waitFor()
+    await button.waitFor()
+    await layout(page)
+    const [header, rail, elapsed, stop] = await Promise.all([row,tokens,timing,button].map(node => node.boundingBox()))
+    assert.equal(await row.locator(':scope > ' + marker).count(), 1, 'interrupt belongs to the horizontal header')
+    assert.equal(await row.locator(':scope > [data-dsh-general-tool-duration]').count(), 1)
+    for (const box of [rail, elapsed, stop]) {
+      assert.ok(Math.abs(box.y + box.height / 2 - header.y - header.height / 2) < 2)
+    }
+    assert.ok(rail.x + rail.width <= elapsed.x + 1 && elapsed.x + elapsed.width <= stop.x + 1)
+    assert.ok(Math.abs(stop.x + stop.width - header.x - header.width) < 2)
+  }
+  await checkRow('[data-disclosure-header]')
+  await page.locator('#terminal').evaluate(node => { node.hidden = false })
+  await checkRow('[data-disclosure-header]')
+  // DSH 0.2 uses the sample itself as its horizontal heading.
+  await page.locator('[data-chat-call-id]').evaluate((node, title) => {
+    node.innerHTML = '<div data-sample="bash" data-state="running">' + title + '</div>'
+  }, title)
+  await checkRow('[data-sample]')
+})
+
 for (const mode of ['desktop', 'mobile']) test(mode + ': the same outer call owns the button until it leaves the batch', async t => {
   const posts = []
   let getStatus = 200

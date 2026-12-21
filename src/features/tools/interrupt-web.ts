@@ -19,7 +19,9 @@ function interruptRows(value: unknown): InterruptRow[] | undefined {
 export function mountInterruptControls() {
   const marker = 'data-dsh-general-interrupt'
   const toolSelector = ':is([data-program-call], [data-tool], [data-sample])'
-  const headingSelector = disclosureSelector + ', [data-sample]'
+  // In DSH 0.2 the Bash sample is the row. In 0.3 it wraps the row and terminal.
+  const compactSample = '[data-sample]:not(:has(' + disclosureSelector + '))'
+  const headingSelector = disclosureSelector + ', ' + compactSample
   const subcallSelector = '[data-current-subcall], [data-subcalls]'
   const controls = new Map<Session, Map<string, ReturnType<typeof control>>>()
   const sessions = new Map<string, Session>()
@@ -63,9 +65,8 @@ export function mountInterruptControls() {
     for (const root of chat.querySelectorAll(callSelector)) {
       const call = root.getAttribute('data-chat-call-id')
       if (!call || !running.has(call) || headings.has(call) || !inTranscript(root, chat) || root.closest(subcallSelector)) continue
-      // Native tool renderings share an outer call ID, including run_code. A
-      // compact sample row is its own heading; child calls never own this action.
-      const heading = root.matches('[data-sample]') ? root : [...root.querySelectorAll(headingSelector)].find(node =>
+      // Child calls never own the parent program's interrupt action.
+      const heading = root.matches(compactSample) ? root : [...root.querySelectorAll(headingSelector)].find(node =>
         node.closest(callSelector) === root && node.closest(toolSelector)?.closest(callSelector) === root && !node.closest(subcallSelector))
       if (heading) headings.set(call, heading)
     }

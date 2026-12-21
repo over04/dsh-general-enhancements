@@ -299,9 +299,10 @@ window.__ModuleLoader__.load({
             const program = row.hasAttribute('data-program-call')
             const priority = program ? 3 : row.hasAttribute('data-sample') ? 2 : 1
             if ((targets.get(root)?.priority ?? 0) >= priority) continue
-            const header = row.hasAttribute('data-sample') ? row :
-              Array.from(row.querySelectorAll(headerSelector)).find(item =>
-                item.closest(toolOwnerSelector) === root && item.closest(rowSelector) === row)
+            // Bash uses a nested disclosure header in 0.3 and a flat sample row in 0.2.
+            const header = Array.from(row.querySelectorAll(headerSelector)).find(item =>
+              item.closest(toolOwnerSelector) === root && item.closest(rowSelector) === row)
+              ?? (row.hasAttribute('data-sample') ? row : undefined)
             if (header) targets.set(root, {header, row, priority})
           }
           for (const [root, {header, row}] of targets) {
@@ -357,4 +358,3 @@ window.__ModuleLoader__.load({
     return {mount, makeTimingIndex, display, durationText}
   },
 })
-
