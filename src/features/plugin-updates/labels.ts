@@ -1,7 +1,7 @@
 export const zh = {
   title:'插件更新', entry:'更新', result:'更新结果', refresh:'强制刷新', refreshing:'刷新中…',
-  available:'暂无可更新的插件', unread:(n:number)=>n?n+' 个插件检查失败':'无法获取更新信息', retry:'重试',
-  unavailable:(names:string)=>'无法从 '+names+' 获取版本信息', installed:'已安装', previous:'上次检测到',
+  available:'暂无可更新的插件', unread:(n:number)=>n?'无法检查以下 '+n+' 个插件的更新':'无法获取更新信息', retry:'重试',
+  unavailable:(names:string)=>'无法从 '+names+' 获取版本信息', checkFailed:'检查失败', previous:'上次检测到',
   changed:'列表已过期或发生变化，请重新检查。', error:'无法检查更新。', busy:'另一个窗口正在更新插件。',
   selectAll:'全选', update:'更新所选', done:'完成', close:'关闭',
   stop:'完成当前项后停止', stopping:'当前项完成后停止', stopped:'已停止后续更新',
@@ -20,7 +20,7 @@ export const zh = {
 const en: typeof zh = {
   title:'Plugin updates', entry:'Updates', result:'Update results', refresh:'Force refresh', refreshing:'Refreshing…',
   available:'No updates available', unread:(n:number)=>n?'Could not check '+n+(n===1?' plugin':' plugins'):'Could not check for updates', retry:'Retry',
-  unavailable:(names:string)=>'Could not get versions from '+names, installed:'Installed', previous:'Last seen',
+  unavailable:(names:string)=>'Could not get versions from '+names, checkFailed:'Check failed', previous:'Last seen',
   changed:'The list expired or changed. Check again.', error:'Could not check for updates.', busy:'Another window is updating plugins.',
   selectAll:'Select all', update:'Update selected', done:'Done', close:'Close',
   stop:'Stop after current item', stopping:'Stopping after current item', stopped:'Remaining updates stopped',

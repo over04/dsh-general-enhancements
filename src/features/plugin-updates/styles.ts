@@ -39,8 +39,8 @@ export const css = `
 .dge-updates-job .dge-updates-main{flex:1 1 140px;align-items:flex-start;flex-direction:column}
 .dge-updates-job .dge-updates-name{flex:auto;max-width:100%}
 .dge-updates-row [data-tone]{font-size:12px;line-height:20px;white-space:normal;overflow-wrap:anywhere}
-.dge-updates-row [data-tone=warning]{color:color-mix(in srgb,var(--dge-warn) 54%,var(--dsw-alias-label-primary))}
-.dge-updates-row [data-tone=success]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 62%,var(--dsw-alias-label-primary))}
+.dge-updates-modal .dge-updates-row [data-tone=warning]{color:color-mix(in srgb,var(--dge-warn) 44%,var(--dsw-alias-label-primary))}
+.dge-updates-modal .dge-updates-row [data-tone=success]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 62%,var(--dsw-alias-label-primary))}
 .dge-updates-summary{margin:10px 0 4px;font-size:13px;font-weight:500;overflow-wrap:anywhere}
 .dge-updates-progress{position:sticky;top:-6px;background:var(--dsw-alias-bg-layer-2);font-size:14px;padding:12px 0;z-index:1}
 .dge-updates-progress>div{display:flex;justify-content:space-between;gap:8px;font-weight:550}
@@ -66,7 +66,15 @@ export const css = `
 .dge-updates-notice strong{display:block;font-size:14px;font-weight:600}
 .dge-updates-notice [role=alert]>span{display:block;margin-top:2px;font-size:13px;color:var(--dge-muted)}
 .dge-updates-notice button{flex:none;max-width:40%;font-size:13px;min-height:32px;height:auto;padding:5px 14px;font-weight:500;white-space:normal}
-.dge-updates-issue{padding:12px 0;gap:10px}
+.dge-updates-issues{margin:12px 0 6px;border:1px solid color-mix(in srgb,var(--dge-warn) 32%,transparent);border-radius:12px;overflow:hidden}
+.dge-updates-issues .dge-updates-notice{margin:0;border:0;border-radius:0}
+.dge-updates-issues .dge-updates-list{padding-inline:14px;border-top:1px solid color-mix(in srgb,var(--dge-warn) 24%,transparent)}
+.dge-updates-issue{display:grid;grid-template-columns:auto minmax(0,1fr) auto;padding:12px 0;gap:2px 10px}
+.dge-updates-issue .dge-updates-glyph{grid-column:1;grid-row:1/3}
+.dge-updates-issue .dge-updates-name{grid-column:2;grid-row:1}
+.dge-updates-issue .dge-updates-version{grid-column:2;grid-row:2;font-size:12px}
+.dge-updates-issue small{grid-column:2;font-size:12px;color:var(--dge-muted);overflow-wrap:anywhere}
+.dge-updates-issue [data-tone]{grid-column:3;grid-row:1/3;justify-self:end;font-weight:550;max-width:105px;text-align:center}
 .dge-updates-glyph{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:9px;overflow:hidden;color:var(--dge-accent);background:color-mix(in srgb,currentColor 10%,transparent)}
 .dge-updates-row:nth-child(3n+2) .dge-updates-glyph{color:color-mix(in srgb,#10b995 80%,var(--dsw-alias-label-primary))}
 .dge-updates-row:nth-child(3n) .dge-updates-glyph{color:color-mix(in srgb,#9667ef 82%,var(--dsw-alias-label-primary))}
@@ -74,7 +82,6 @@ export const css = `
 .dge-updates-glyph img{width:32px;height:32px;object-fit:contain}
 .dge-updates-glyph:has(img:not([hidden])){background:transparent}
 .dge-updates-glyph:has(img:not([hidden])) svg{display:none}
-.dge-updates-issue .dge-updates-version{font-size:12px}
 @container(max-width:410px){
  .dge-updates-head,.dge-updates-body,.dge-updates-actions{--gutter:16px}
  .dge-updates-head{gap:4px;padding-block:10px}
@@ -85,6 +92,12 @@ export const css = `
  .dge-updates-version{font-size:12px;gap:4px}
  .dge-updates-row .dge-updates-check{gap:9px}
  .dge-updates-notice{padding:12px 10px;gap:8px}
+ .dge-updates-issues .dge-updates-list{padding-inline:10px}
+ .dge-updates-issue{column-gap:8px}
+ .dge-updates-issue .dge-updates-name{grid-column:2/-1}
+ .dge-updates-issue [data-tone]{grid-row:2;max-width:82px;font-size:11px;line-height:17px;padding:1px 6px}
+ .dge-updates-issue small{grid-column:2/-1}
+ .dge-updates-issue .dge-updates-version{display:block}
  .dge-updates-notice button{padding-inline:10px}
  .dge-updates-row .dge-updates-main{flex-direction:column;align-items:flex-start;gap:2px}
  .dge-updates-main :is(.dge-updates-name,small){flex:auto;max-width:100%}
@@ -94,7 +107,11 @@ export const css = `
 }
 @container(max-width:310px){
  .dge-updates-mark,.dge-updates-head .dge-force>span,.dge-task-icon{display:none}
- .dge-updates-notice>svg{display:none}
+ .dge-updates-notice>svg,.dge-updates-issue .dge-updates-glyph{display:none}
+ .dge-updates-issue{grid-template-columns:minmax(0,1fr) auto}
+ .dge-updates-issue .dge-updates-name,.dge-updates-issue small{grid-column:1/-1}
+ .dge-updates-issue .dge-updates-version{grid-column:1}
+ .dge-updates-issue [data-tone]{grid-column:2}
  .dge-updates-head h2{font-size:15px}
 }
 @container plugin-page-bar (width < 600px){[data-dsh-general-installed-updates] button{padding-inline:8px}[data-dsh-general-installed-updates] button>span:has(svg){display:none}}

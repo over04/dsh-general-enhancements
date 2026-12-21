@@ -203,11 +203,10 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
         plugins.length>0&&h('ul',{className:'dge-updates-list','aria-label':heading},
           ...plugins.map(row=>h('li',{key:row.name,className:'dge-updates-row dge-updates-issue'},
             artwork(row),
-            h('div',{className:'dge-updates-main'},
-              h('span',{className:'dge-updates-name',title:row.name},displayTitle(row)),
-              row.version&&h('span',{className:'dge-updates-version'},t.installed+' '+row.version),
-              row.previous&&h('small',null,t.previous+' '+row.previous)),
-            row.reason==='conflict'&&h(Tag,{tone:'warning'},t.conflict)))))
+            h('span',{className:'dge-updates-name',title:row.name},displayTitle(row)),
+            row.version&&h('span',{className:'dge-updates-version'},t.active+' '+row.version),
+            row.previous&&h('small',null,t.previous+' '+row.previous),
+            h(Tag,{tone:'warning'},row.reason==='conflict'?t.conflict:t.checkFailed)))))
     }
     const check=view.checking
     const waiting=checking||phase==='idle'||tracking&&!running
