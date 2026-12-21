@@ -472,7 +472,8 @@ test('a mismatched GitHub branch response falls back to its original public Raw 
 test('preview cache shares reads across tabs, forces only on demand, and skips unused indexes', async () => {
   let reads=0, lookups=0, unlock
   const gate=new Promise(resolve=>{unlock=resolve})
-  const {manager}=nativeManager([managed('one'),managed('dsh-general-enhancements')])
+  const icon='data:image/png;base64,AA=='
+  const {manager}=nativeManager([managed('one','1.0.0',{meta:{icon}}),managed('dsh-general-enhancements')])
   const versions=manager.versions
   const runs=makeRuns({...manager,versions:async name=>{reads++;await gate;return versions(name)}})
   runs.setMarket({indexes:async()=>{lookups++;return []}})
@@ -482,6 +483,8 @@ test('preview cache shares reads across tabs, forces only on demand, and skips u
     const [first,second]=await Promise.all([pane,otherPane].map(tab=>hostPhase(runs,'ready',tab)))
     assert.notEqual(first.ticket,second.ticket)
     assert.equal(first.items[0].key,second.items[0].key)
+    assert.equal(decodeView(first).items[0].icon,icon)
+    assert.equal(decodeView({...first,items:[{...first.items[0],icon:'https://example.invalid/plugin.png'}]}).items[0].icon,undefined)
     assert.equal(reads,1)
     await hostCall(runs,{action:'preview'})
     await hostPhase(runs,'ready')

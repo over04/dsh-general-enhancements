@@ -202,7 +202,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         if (stock || discoverOnly) continue
         await page.getByRole('tab',{name:'Installed',exact:true}).click()
         await batch.click()
-        const dialog = page.locator('[data-dsh-general-bulk-dialog]')
+        const dialog = page.getByRole('dialog').filter({has:page.locator('[data-dsh-general-bulk-dialog]')})
         await dialog.waitFor()
         if (native) {
           const start = count => page.getByRole('button',{name:count?'Update selected ('+count+')':'Update selected',exact:true})
@@ -291,6 +291,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
                   timer = setTimeout(() => reject(Error('native target did not reach the fixture registry')),15500)
                 })])
               } finally {clearTimeout(timer)}
+              assert.equal(await dialog.getByRole('button',{name:'Run in background'}).count(),0)
               await page.keyboard.press('Escape')
               await dialog.waitFor({state:'hidden'})
               await installedBar.locator('[data-dsh-general-update-all]').click()

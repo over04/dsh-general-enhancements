@@ -1,5 +1,5 @@
 /** Browser-facing bulk-update receipts. They contain no install specs or secrets. */
-import {record, type Candidate, type Failure, type LocalizedTitle} from './service.js'
+import {localIcon, record, type Candidate, type Failure, type LocalizedTitle} from './service.js'
 import type {State, Status} from './queue.js'
 
 export const bulkProtocol = 4
@@ -15,10 +15,10 @@ const statuses = ['queued','starting','checking','removing','installing','restor
   'failed','restored','restore-failed','approval','cancelled','unknown','not-run'] as const satisfies readonly Status[]
 
 export interface Item {
-  key?: string; name: string; title?: LocalizedTitle; from: string; to: string; kind: 'registry' | 'git'; authority?: string
+  key?: string; name: string; title?: LocalizedTitle; icon?:string; from: string; to: string; kind: 'registry' | 'git'; authority?: string
 }
 export interface Task {item: Item; status: Status; oldVersionRestored?: boolean; version?:string; failure?:Failure}
-export interface Issue {name:string; reason:'unread'|'conflict'|'source'|'limit'; previous?:string}
+export interface Issue {name:string; title?:LocalizedTitle; icon?:string; version?:string; reason:'unread'|'conflict'|'source'|'limit'; previous?:string}
 export interface View {
   phase: State['phase']; protocol?: typeof bulkProtocol; ticket?: string; items: Item[]; jobs: Task[]; stale: boolean; stop: boolean
   issues:Issue[]; checking?:State['checking']; expiresIn?:number; unread: boolean; message?: State['message']
@@ -63,9 +63,17 @@ export function viewOf(state: State, ticket: string | undefined): View {
   const issues:Issue[] = []
   const items:Item[] = []
   if (p) {
+    let artworkBudget = state.phase==='ready' ? 128*1024 : 0
     for (const row of p.rows) {
-      if (row.candidate) items.push(itemOf(row.candidate))
-      else if (row.reason==='unread'||row.reason==='conflict') issues.push({name:row.name,reason:row.reason,previous:row.previous})
+      let icon: string | undefined
+      if ((row.candidate || row.reason==='unread' || row.reason==='conflict') && row.icon && row.icon.length<=artworkBudget) {
+        icon=row.icon
+        artworkBudget-=icon.length
+      }
+      if (row.candidate) items.push({...itemOf(row.candidate),icon})
+      else if (row.reason==='unread'||row.reason==='conflict') issues.push({
+        name:row.name,title:row.title,icon,version:row.version,reason:row.reason,previous:row.previous,
+      })
     }
     for (const source of p.sources) {
       if (!source.failed) continue
@@ -94,12 +102,15 @@ function text(value: unknown, limit: number): string | undefined {
 function decodeItem(raw: unknown): Item | undefined {
   const value = record(raw), name = text(value?.name,256), from = text(value?.from,256), to = text(value?.to,256)
   if (!name || !from || !to || !value || (value.kind !== 'registry' && value.kind !== 'git')) return
-  const names = record(value.title)
-  const title = text(value.title,512) ?? (names ? Object.fromEntries(Object.entries(names).slice(0,64).flatMap(([key,label]) => {
+  const title = decodeTitle(value.title)
+  return { key:text(value.key,64),name,from,to,kind:value.kind,title,icon:localIcon(value.icon),authority:text(value.authority,255) }
+}
+function decodeTitle(value: unknown): LocalizedTitle | undefined {
+  const names = record(value)
+  return text(value,512) ?? (names ? Object.fromEntries(Object.entries(names).slice(0,64).flatMap(([key,label]) => {
     const checked = text(label,512)
     return checked ? [[key,checked] as const] : []
   })) : undefined)
-  return { key:text(value.key,64),name,from,to,kind:value.kind,title,authority:text(value.authority,255) }
 }
 export function decodeView(raw: unknown): View {
   const value = record(raw), phase = match(phases,value?.phase)
@@ -115,7 +126,8 @@ export function decodeView(raw: unknown): View {
   if (Array.isArray(value.issues)) for (const rawIssue of value.issues.slice(0,maxSelection)) {
     const issue=record(rawIssue)
     const reason=match<Issue['reason']>(['unread','conflict','source','limit'],issue?.reason)
-    if (reason) issues.push({reason,name:text(issue?.name,256) ?? '',previous:text(issue?.previous,256)})
+    if (reason) issues.push({reason,name:text(issue?.name,256) ?? '',title:decodeTitle(issue?.title),icon:localIcon(issue?.icon),
+      version:text(issue?.version,256),previous:text(issue?.previous,256)})
   }
   const progress=record(value.checking)
   const {completed,total}=progress ?? {}

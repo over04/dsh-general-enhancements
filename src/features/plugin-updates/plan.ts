@@ -1,10 +1,10 @@
 /** Build a confirmation snapshot from installed bundles and fresh official listings. */
 import {createHash} from 'node:crypto'
-import type {Bundle, Candidate, Manager, Market} from './service.js'
+import type {Bundle, Candidate, LocalizedTitle, Manager, Market} from './service.js'
 export const SELF = 'dsh-general-enhancements'
 
 export type Skip = 'self' | 'unsupported' | 'current' | 'ineligible' | 'unread' | 'conflict'
-export interface Row { name: string; version?: string; reason?: Skip; candidate?: Candidate; previous?: string }
+export interface Row { name: string; title?: LocalizedTitle; icon?: string; version?: string; reason?: Skip; candidate?: Candidate; previous?: string }
 export interface Source { url: string; at?: number; failed?: true }
 export interface Plan { rows: Row[]; sources: Source[]; market: 'off' | 'ready' | 'failed'; at: number }
 
@@ -130,7 +130,7 @@ export async function makePlan(manager: Manager, market: Market | undefined, cac
   mode: Mode = 'force', progress?: (completed: number,total: number) => void): Promise<Plan> {
   const bundles = (await manager.bundles()).filter(bundle => bundle.installed)
   if (new Set(bundles.map(item => item.name)).size !== bundles.length) throw Error('duplicate-bundle')
-  const rows: Row[] = bundles.map(({name,version}) => ({name,version}))
+  const rows: Row[] = bundles.map(({name,title,icon,version}) => ({name,title,icon,version}))
   const git: Bundle[] = [], npm: Bundle[] = []
   const byName = new Map(rows.map(row => [row.name,row]))
   for (const [i,b] of bundles.entries()) {

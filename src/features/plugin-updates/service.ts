@@ -2,7 +2,7 @@
 export type Registry = string | null
 export type LocalizedTitle = string | Readonly<Record<string, string>>
 export interface Bundle {
-  name: string; title?: LocalizedTitle; version?: string; source?: string; installed: boolean; enabled: boolean
+  name: string; title?: LocalizedTitle; icon?: string; version?: string; source?: string; installed: boolean; enabled: boolean
   official: boolean; update?: 'registry' | 'git'
 }
 interface Version {
@@ -81,9 +81,16 @@ function title(value: unknown): LocalizedTitle | undefined {
     typeof text === 'string' && text.trim() ? [[locale.toLowerCase(),text] as const] : [])
   return translations.length ? Object.fromEntries(translations) : undefined
 }
+// Use small, local artwork from installed metadata only. Opening updates must
+// not contact an image server or add large assets to status polling.
+export function localIcon(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= 32768 &&
+    /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/i.test(value) ? value : undefined
+}
 function bundle(raw: unknown): Bundle {
   const item = object(raw)
-  return { name: string(item.name), title:title(record(item.meta)?.title),
+  const meta=record(item.meta)
+  return { name: string(item.name), title:title(meta?.title),icon:localIcon(meta?.icon),
     version:optionalString(item.version), source:optionalString(item.source),
     installed: boolean(item.installed), enabled: boolean(item.enabled), official: boolean(item.official),
     update: item.update === 'git' || item.update === 'registry' ? item.update : undefined }
