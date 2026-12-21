@@ -15,7 +15,7 @@ const {outputFiles} = await build({
     "export * from './src/features/plugin-updates/batch-protocol.ts'",
   ].join('\n')},
 })
-const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkEndpoint, bulkPath, tabHeader, enableDiscoverRevalidation, upstreamRefreshURL, decodeView, decodeBadRequest, bulkProtocol} = await import(
+const {bindManager, bindMarket, makePlan, PlanCache, BulkClient, Queue, makeRuns, bulkEndpoint, bulkPath, enableDiscoverRevalidation, upstreamRefreshURL, decodeView, decodeBadRequest, bulkProtocol} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 const managed = (name, version = '1.0.0', extra = {}) => ({
   name, version, installed:true, enabled:true, official:false, update:'registry', source:'^' + version, ...extra,
@@ -224,10 +224,10 @@ const pane = '1'.repeat(32), otherPane = '2'.repeat(32)
 const endpoint = 'http://localhost:49001' + bulkPath
 async function hostCall(runs, body, tab = pane, extraHeaders = {}) {
   const response = await runs.fetch(new Request(endpoint,{
-    method:body ? 'POST' : 'GET',
-    headers:{[tabHeader]:tab,host:'localhost:49001',origin:'http://localhost:49001',
+    method:'POST',
+    headers:{host:'localhost:49001',origin:'http://localhost:49001',
       'sec-fetch-site':'same-origin','content-type':'application/json',...extraHeaders},
-    ...(body ? {body:JSON.stringify(body)} : {}),
+    body:JSON.stringify({tab,...(body ?? {action:'status'})}),
   }))
   return {status:response.status,view:await response.json()}
 }
@@ -423,7 +423,7 @@ test('reports the exact non-mutating HTTP 400 reasons for a broken or mismatched
     assert.equal(missing.status,400)
     assert.equal(decodeBadRequest(missing.view),'tab')
     const broken = await runs.fetch(new Request(endpoint,{method:'POST',body:'not JSON',
-      headers:{[tabHeader]:pane,host:'localhost:49001',origin:'http://localhost:49001',
+      headers:{host:'localhost:49001',origin:'http://localhost:49001',
         'sec-fetch-site':'same-origin','content-type':'application/json'}}))
     assert.equal(broken.status,400)
     assert.equal(decodeBadRequest(await broken.json()),'body')
@@ -467,4 +467,166 @@ test('a mismatched GitHub branch response falls back to its original public Raw 
     dispose()
     globalThis.fetch = systemFetch
   }
+})
+
+test('preview cache shares reads across tabs, forces only on demand, and skips unused indexes', async () => {
+  let reads=0, lookups=0, unlock
+  const gate=new Promise(resolve=>{unlock=resolve})
+  const {manager}=nativeManager([managed('one'),managed('dsh-general-enhancements')])
+  const versions=manager.versions
+  const runs=makeRuns({...manager,versions:async name=>{reads++;await gate;return versions(name)}})
+  runs.setMarket({indexes:async()=>{lookups++;return []}})
+  try {
+    await Promise.all([pane,otherPane].map(tab=>hostCall(runs,{action:'preview'},tab)))
+    unlock()
+    const [first,second]=await Promise.all([pane,otherPane].map(tab=>hostPhase(runs,'ready',tab)))
+    assert.notEqual(first.ticket,second.ticket)
+    assert.equal(first.items[0].key,second.items[0].key)
+    assert.equal(reads,1)
+    await hostCall(runs,{action:'preview'})
+    await hostPhase(runs,'ready')
+    assert.equal(reads,1)
+    assert.equal((await hostCall(runs,{action:'preview',mode:'force',url:'unexpected'})).status,400)
+    await hostCall(runs,{action:'preview',mode:'force'})
+    await hostPhase(runs,'ready')
+    assert.equal(reads,2)
+    runs.change(false)
+    await hostCall(runs,{action:'preview'})
+    await hostPhase(runs,'ready')
+    assert.equal(reads,3)
+    assert.equal(lookups,0)
+  } finally { unlock();runs.dispose() }
+})
+
+test('a failing source retains its old result for display only, independent candidates survive, retry is selective',async()=>{
+  const cache=new PlanCache()
+  const {manager}=nativeManager(['a','b'].map(name=>managed(name,'1.0.0',{update:'git'})).concat(managed('npm')))
+  const calls=[]
+  let fail=false
+  const market=bindMarket({
+    listIndexes:async()=>ok([{url:'https://a.test'},{url:'https://b.test'}]),
+    search:async (url,query)=>{
+      const name=new URL(url).hostname[0]
+      calls.push([name,query.refresh])
+      if (fail&&name==='b')throw Error('source unavailable')
+      return page([git(name,'1.0.0',[gitVersion('1.2.0',pinned(name))])])
+    },
+  })
+  const first=await makePlan(manager,market,cache,'cached')
+  assert.deepEqual(first.rows.map(r=>r.candidate.name),['a','b','npm'])
+  await makePlan(manager,market,cache,'cached')
+  assert.equal(calls.length,2)
+  fail=true
+  const partial=await makePlan(manager,market,cache,'force')
+  assert.deepEqual(partial.rows.map(r=>r.candidate?.name??r.reason),['a','unread','npm'])
+  assert.equal(partial.rows[1].previous,'1.2.0')
+  assert.equal(partial.sources[1].failed,true)
+  fail=false
+  const recovered=await makePlan(manager,market,cache,'failed')
+  assert.deepEqual(recovered.rows.map(r=>r.candidate.name),['a','b','npm'])
+  assert.deepEqual(calls,[['a',undefined],['b',undefined],['a',true],['b',true],['b',true]])
+})
+
+test('RC.4 uses only the current market transport and keeps native body checks across asynchronous work',async()=>{
+  const prior=globalThis.fetch, seen=[]
+  const mock=async (url,init)=>{seen.push([url,init]);return Response.json({ok:true})}
+  globalThis.fetch=mock
+  const url='https://a.test/index'
+  const original=async()=> 'native'
+  let published=0
+  const service={pending:new Map(),search(){},fetchIndex(){},fetchIndexBody:original,
+    readBody:async r=>(await r.json()).ok,
+    async document(address){await Promise.resolve();return this.fetchIndexBody(address,new AbortController().signal,msg=>Error(msg))}}
+  const release=enableDiscoverRevalidation(service,()=>published++)
+  try{
+    const [forced,normal]=await Promise.all([service.document(url,true),service.document(url,false)])
+    assert.equal(forced,true)
+    assert.equal(normal,'native')
+    assert.equal(published,1)
+    assert.equal(seen.length,1)
+    assert.equal(seen[0][1].headers['cache-control'],'no-cache')
+    assert.equal(globalThis.fetch,mock)
+  }finally{release();globalThis.fetch=prior}
+  assert.equal(service.fetchIndexBody,original)
+})
+
+function clientEnv(t,fetcher){
+  const storage=new Map(), timers=new Map()
+  const globals={fetch:fetcher,location:{origin:'http://localhost'},document:{baseURI:'http://localhost/',hidden:false},
+    sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    window:{setTimeout:(fn,ms)=>{const id=Symbol();timers.set(id,{fn,ms});return id},clearTimeout:id=>timers.delete(id)}}
+  for (const [key,value] of Object.entries(globals)){
+    const before=Object.getOwnPropertyDescriptor(globalThis,key)
+    Object.defineProperty(globalThis,key,{configurable:true,value})
+    t.after(()=>{if(before)Object.defineProperty(globalThis,key,before);else delete globalThis[key]})
+  }
+  const tick=async()=>{await new Promise(resolve=>setImmediate(resolve))}
+  const fire=async ms=>{
+    const next=[...timers].find(([,timer])=>timer.ms===ms)
+    assert.ok(next,'expected timer '+ms)
+    timers.delete(next[0])
+    next[1].fn()
+    await tick()
+  }
+  return {fire,tick,timers}
+}
+
+test('lost preview, status and confirmation recover by status queries only, even while minimized',async t=>{
+  const calls=[]
+  const ready={phase:'ready',protocol:bulkProtocol,ticket:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    items:[{name:'pkg',from:'1',to:'2',kind:'registry',key:'a'}],jobs:[]}
+  const {fire,tick,timers}=clientEnv(t,async (_,init)=>{
+    const body=JSON.parse(init.body)
+    assert.equal(init.method,'POST')
+    assert.deepEqual(init.headers,{'content-type':'application/json'})
+    assert.match(body.tab,/^[0-9a-f]{32}$/)
+    calls.push(body.action)
+    if(calls.length===1||calls.length===5)return new Promise((_,reject)=>{
+      init.signal.addEventListener('abort',()=>reject(init.signal.reason))
+    })
+    if(calls.length===2)return Response.json({...ready,phase:'refreshing',items:[]})
+    if(calls.length===3)throw Error('connection interrupted')
+    if(calls.length===6)return Response.json({...ready,phase:'done',jobs:[{item:ready.items[0],status:'applied'}]})
+    return Response.json(ready)
+  })
+  const client=new BulkClient()
+  client.monitor(true)
+  client.preview()
+  assert.equal([...timers.values()].some(t=>t.ms===7000),false)
+  await fire(30000)
+  await fire(1000)
+  await fire(650)
+  await fire(1000)
+  assert.equal(client.get().view.phase,'ready')
+  client.start()
+  client.monitor(false)
+  await tick()
+  await fire(30000)
+  await fire(1000)
+  assert.equal(client.get().view.phase,'done')
+  assert.deepEqual(calls,['preview','status','status','status','start','status'])
+  client.dispose()
+  assert.equal(timers.size,0)
+})
+
+test('a new ticket preserves exclusions by identity even on reorder, never opting into a new or changed target',async t=>{
+  let revision=0
+  const {tick}=clientEnv(t,async()=>{
+    const keys=[['a','b','c'],['c','b','d','a2'],['b','c','a2','d']][revision++]
+    return Response.json({phase:'ready',protocol:bulkProtocol,ticket:String(revision).repeat(8)+'-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      items:keys.map(key=>({key,name:key[0],from:'1',to:key==='a2'?'3':'2',kind:'registry'})),jobs:[]})
+  })
+  const client=new BulkClient()
+  client.preview()
+  await tick()
+  client.select(1,false)
+  client.preview('force')
+  await tick()
+  assert.deepEqual(client.get().selected,[0])
+  client.dispose()
+  const restored=new BulkClient()
+  restored.monitor(true,true)
+  await tick()
+  assert.deepEqual(restored.get().selected,[1])
+  restored.dispose()
 })

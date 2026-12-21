@@ -17,11 +17,13 @@ interface Page {
 }
 export type Step = 'checking' | 'removing' | 'installing' | 'restoring'
 type Application = 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
-interface Change { application: Application; changed: boolean; pendingBuilds: boolean }
+export type Failure = 'compatibility' | 'source' | 'in-use' | 'operation'
+interface Change { failure?: Failure; application: Application; changed: boolean; pendingBuilds: boolean }
 interface Update {
   from: string; to: string; step: 'check' | 'remove' | 'install'; result: Change; restore?: Change
 }
 export interface Candidate {
+  key?: string
   name: string; title?: LocalizedTitle; from: string; to: string; source?: string; enabled: boolean
   kind: 'registry' | 'git'; registry?: Registry; spec?: string; index?: string
 }
@@ -101,7 +103,12 @@ function change(raw: unknown): Change {
   const {application} = item
   if (application !== 'applied' && application !== 'restart-required' && application !== 'overridden' &&
       application !== 'failed' && application !== 'cancelled') throw Error('invalid-response')
-  return { application, changed: boolean(item.changed),
+  const code = record(item.error)?.code
+  const failure = code === 'incompatible-version' || code === 'unsupported-platform' ? 'compatibility'
+    : code === 'invalid-spec' || code === 'unexpected-package' || code === 'not-bundle' ? 'source'
+    : code === 'bundle-in-use' || code === 'stop-profile' ? 'in-use'
+    : code ? 'operation' : undefined
+  return { application, failure, changed: boolean(item.changed),
     pendingBuilds: Array.isArray(item.pendingBuilds) && item.pendingBuilds.length > 0 }
 }
 function update(raw: unknown): Update {

@@ -1,10 +1,11 @@
 /** Owner-only bulk updates, kept in the DSH Host across browser reloads. */
 import {randomUUID} from 'node:crypto'
 import type {Disposer, EffectScope, HostConnection} from '../../shared/host.js'
-import {bulkPath, bulkProtocol, cleanView, decodeAction, maxActionBytes, tabHeader, validTab, viewOf, type BadRequest} from './batch-protocol.js'
+import {bulkPath, bulkProtocol, cleanView, decodeAction, maxActionBytes, validTab, viewOf, type BadRequest} from './batch-protocol.js'
+import {PlanCache} from './plan.js'
 import {Queue} from './queue.js'
-import {enableDiscoverRevalidation} from './discover-refresh.js'
-import {bindManager, bindMarket, readStep, type Manager, type Market} from './service.js'
+import {enableDiscoverRevalidation,readingPlan} from './discover-refresh.js'
+import {bindManager, bindMarket, readStep, record, type Manager, type Market} from './service.js'
 
 interface HostScope extends EffectScope {
   connection: HostConnection
@@ -40,10 +41,17 @@ function browserPost(request: Request): boolean {
 
 export function makeRuns(manager: Manager, now = Date.now) {
   const runs = new Map<string, Run>()
+  const cache = new PlanCache()
   let market: Market | undefined
   let busy = false
   let alive = true
-  const snapshot = (run: Run) => json(viewOf(run.queue.get(),run.ticket))
+  function snapshot(run: Run) {
+    const state = run.queue.get()
+    if (state.phase === 'ready' && state.plan && state.plan.at < now()-previewAge && !state.stale) run.queue.invalidate()
+    const view=viewOf(run.queue.get(),run.ticket)
+    if (state.phase==='ready' && state.plan && !view.stale) view.expiresIn=Math.max(0,state.plan.at+previewAge-now())
+    return json(view)
+  }
   async function guard(action: () => Promise<void>) {
     if (busy || !alive) return false
     busy = true
@@ -65,14 +73,6 @@ export function makeRuns(manager: Manager, now = Date.now) {
   }
   async function fetch(request: Request): Promise<Response> {
     if (!alive) return json(null,503)
-    const id = request.headers.get(tabHeader)
-    if (!validTab(id)) return bad('tab')
-    if (request.method === 'GET') {
-      const run = runs.get(id)
-      if (!run) return json(cleanView())
-      run.lastSeen = now()
-      return snapshot(run)
-    }
     if (request.method !== 'POST') return json(null,405)
     if (!browserPost(request)) return json(null,403)
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return json(null,415)
@@ -84,15 +84,23 @@ export function makeRuns(manager: Manager, now = Date.now) {
       raw = JSON.parse(body)
     } catch { return bad('body') }
     if (!alive || request.signal.aborted) return json(null,503)
-    const action = decodeAction(raw)
+    const {tab:id, ...payload} = record(raw) ?? {}
+    if (!validTab(id)) return bad('tab')
+    const action = decodeAction(payload)
     if (!action) return bad('action')
 
     let run = runs.get(id)
+    // A status check never creates a queue, starts a refresh or submits work.
+    if (action.action === 'status') {
+      if (!run) return json(cleanView())
+      run.lastSeen = now()
+      return snapshot(run)
+    }
     if (action.action === 'preview') {
       if (!run) {
         trim()
         if (runs.size >= cap) return json(null,429)
-        const queue = new Queue(manager,guard,randomUUID)
+        const queue = new Queue(manager,guard,randomUUID,cache)
         queue.setMarket(market)
         run = {queue,lastSeen:now()}
         runs.set(id,run)
@@ -102,7 +110,7 @@ export function makeRuns(manager: Manager, now = Date.now) {
       if (phase !== 'running' && phase !== 'refreshing') {
         run.ticket = randomUUID()
         run.started = undefined
-        void run.queue.refresh()
+        void run.queue.refresh(action.mode)
       }
       return snapshot(run)
     }
@@ -134,15 +142,20 @@ export function makeRuns(manager: Manager, now = Date.now) {
   return {
     fetch,
     setMarket(next: Market | undefined) {
+      cache.clear()
       market = next
       for (const {queue} of runs.values()) queue.setMarket(market)
+    },
+    indexChanged() {
+      cache.git.clear()
+      for (const {queue} of runs.values()) if (queue.get().phase==='ready' && queue.get().plan?.sources.length) queue.invalidate()
     },
     progress(raw: unknown) {
       const event = readStep(raw)
       if (event) for (const {queue} of runs.values()) queue.progress(event.requestId,event.step)
     },
-    change(stopActive: boolean) { for (const {queue} of runs.values()) queue.invalidate(stopActive) },
-    dispose() { alive = false; for (const {queue} of runs.values()) queue.dispose(); runs.clear() },
+    change(stopActive: boolean) { cache.clear(); for (const {queue} of runs.values()) queue.invalidate(stopActive) },
+    dispose() { alive = false; cache.clear(); for (const {queue} of runs.values()) queue.dispose(); runs.clear() },
   }
 }
 export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
@@ -153,7 +166,7 @@ export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
       // runtimes (rpc-host.ts's shared handler), unlike resources or gateway
       // methods for guests. This route is not registered on a webserver.
       const release = scope.connection.fetch.register({
-        path:bulkPath, methods:['GET','POST'], requestBody:'buffered', fetch:runs.fetch,
+        path:bulkPath, methods:['POST'], requestBody:'buffered', fetch:runs.fetch,
       })
       const progress = scope.on('plugin-manager/update-state', runs.progress)
       const change = scope.on('plugin-manager/changed', () => runs.change(false))
@@ -161,8 +174,9 @@ export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
     },'dsh-general-bulk-update-queue')
     scope.inject(['pluginMarket'], market => {
       market.effect(() => {
-        const restore = enableDiscoverRevalidation(market.pluginMarket)
-        runs.setMarket(bindMarket(market.pluginMarket,'host'))
+        const restore = enableDiscoverRevalidation(market.pluginMarket,runs.indexChanged)
+        const source = bindMarket(market.pluginMarket,'host')
+        runs.setMarket({...source,page:(url,opts)=>readingPlan(()=>source.page(url,opts))})
         const change = scope.on('plugin-market/changed', () => runs.change(true))
         return () => { change(); restore(); runs.setMarket(undefined) }
       },'dsh-general-bulk-update-indexes')

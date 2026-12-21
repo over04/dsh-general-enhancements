@@ -1,9 +1,10 @@
 /** Build a confirmation snapshot from installed bundles and fresh official listings. */
+import {createHash} from 'node:crypto'
 import type {Bundle, Candidate, Manager, Market} from './service.js'
 export const SELF = 'dsh-general-enhancements'
 
 export type Skip = 'self' | 'unsupported' | 'current' | 'ineligible' | 'unread' | 'conflict'
-export interface Row { name: string; version?: string; reason?: Skip; candidate?: Candidate }
+export interface Row { name: string; version?: string; reason?: Skip; candidate?: Candidate; previous?: string }
 export interface Source { url: string; at?: number; failed?: true }
 export interface Plan { rows: Row[]; sources: Source[]; market: 'off' | 'ready' | 'failed'; at: number }
 
@@ -45,8 +46,8 @@ async function bounded<A, B>(items: ReadonlyArray<A>, limit: number, work: (item
   }))
   return result
 }
-async function loadIndex(market: Market, url: string, names: Set<string>) {
-  const initial = await market.page(url, {force: true, offset: 0})
+async function loadIndex(market: Market, url: string, names: Set<string>, force: boolean) {
+  const initial = await market.page(url, {force, offset: 0})
   const entries = new Map<string, Awaited<ReturnType<Market['page']>>['entries'][number]>()
   let page = initial
   let offset = 0
@@ -68,58 +69,137 @@ async function loadIndex(market: Market, url: string, names: Set<string>) {
   }
   throw Error('index-too-large')
 }
-export async function makePlan(manager: Manager, market: Market | undefined): Promise<Plan> {
+export type Mode = 'cached' | 'force' | 'failed'
+type Read<T> = {value?: T; failed: boolean}
+interface Entry<T> {
+  last?: Read<T>
+  at: number
+  active?: Promise<Read<T>>
+  forcing?: boolean
+}
+
+// Entries belong to one Host profile. Never share tickets, selections, or
+// install callbacks between windows. Discarded reads only update their own slot.
+class Sources<T> {
+  private entries = new Map<string,Entry<T>>()
+  clear() { this.entries.clear() }
+  async read(key: string, mode: Mode, load: (force: boolean) => Promise<T>): Promise<Read<T>> {
+    let slot = this.entries.get(key)
+    if (!slot) {
+      if (this.entries.size >= 2048) this.entries.delete(this.entries.keys().next().value!)
+      this.entries.set(key,slot={at:0})
+    }
+    if (slot.active) {
+      if (mode !== 'force' || slot.forcing) return slot.active
+      await slot.active
+      return this.read(key,mode,load)
+    }
+    const force = mode === 'force' || mode === 'failed' && !!slot.last?.failed
+    if (!force && slot.last && Date.now()-slot.at < 10*60_000) return slot.last
+    slot.forcing = force
+    const current = slot
+    const task = async (): Promise<Read<T>> => {
+      try { return {value: await load(force),failed:false} }
+      catch { return {value:current.last?.value,failed:true} }
+    }
+    slot.active = task().then(result => {
+      current.last = result
+      current.at = Date.now()
+      current.active = undefined
+      return result
+    })
+    return slot.active
+  }
+}
+
+export class PlanCache {
+  readonly npm = new Sources<Awaited<ReturnType<Manager['versions']>>>()
+  readonly git = new Sources<Awaited<ReturnType<typeof loadIndex>>>()
+  clear() { this.npm.clear(); this.git.clear() }
+}
+
+function identity(parts: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+function candidate(item: Candidate): Candidate {
+  // The browser needs a stable identity across receipts, never a raw source or spec.
+  return {...item, key:identity([item.name,item.kind,item.source,item.from,item.to,item.enabled,item.registry,item.index,item.spec])}
+}
+
+export async function makePlan(manager: Manager, market: Market | undefined, cache = new PlanCache(),
+  mode: Mode = 'force', progress?: (completed: number,total: number) => void): Promise<Plan> {
   const bundles = (await manager.bundles()).filter(bundle => bundle.installed)
   if (new Set(bundles.map(item => item.name)).size !== bundles.length) throw Error('duplicate-bundle')
-  const names = new Set(bundles.filter(bundle => bundle.update === 'git' && bundle.name !== SELF).map(item => item.name))
-  let marketState: Plan['market'] = market ? 'ready' : 'off'
-  const indexRead = market && market.indexes().then(list => bounded([...new Set(list.map(index => index.url))], 3, async url => {
-    try { return {url, ...await loadIndex(market, url, names)} }
-    catch { return {url} }
-  })).catch(() => { marketState = 'failed'; return [] })
-  const baseRow = (bundle: Bundle): Row => ({name: bundle.name, version: bundle.version})
-  const show = (bundle: Bundle, reason: Skip): Row => ({...baseRow(bundle), reason})
-  const baseCandidate = (bundle: Bundle, from: string, to: string) => ({
-    name: bundle.name, title:bundle.title, from, to, enabled: bundle.enabled, source: bundle.source,
+  const rows: Row[] = bundles.map(({name,version}) => ({name,version}))
+  const git: Bundle[] = [], npm: Bundle[] = []
+  const byName = new Map(rows.map(row => [row.name,row]))
+  for (const [i,b] of bundles.entries()) {
+    if (b.name === SELF) rows[i].reason = 'self'
+    else if (b.official || !b.update || !b.version || !parse(b.version)) rows[i].reason = 'unsupported'
+    else (b.update === 'git' ? git : npm).push(b)
+  }
+  const base = (b: Bundle, to: string) => ({
+    name:b.name,title:b.title,from:b.version!,to,enabled:b.enabled,source:b.source,
   })
-  const rows = await bounded(bundles, 3, async (bundle): Promise<Row> => {
-    const from = bundle.version
-    if (bundle.name === SELF) return show(bundle, 'self')
-    if (bundle.official || !bundle.update || !from || !parse(from)) return show(bundle, 'unsupported')
-    if (bundle.update === 'registry') {
-      try {
-        const listing = await manager.versions(bundle.name)
-        if (listing.installed !== from) return show(bundle, 'unread')
-        const target = listing.versions.find(version => version.bundle && !version.deprecated &&
-          !version.incompatible && onChannel(from, version.version))
-        if (!target) return show(bundle, listing.omitted ? 'unread' : listing.versions.length ? 'ineligible' : 'current')
-        return {...baseRow(bundle), candidate: {...baseCandidate(bundle, from, target.version),
-          kind: 'registry', registry: listing.registry}}
-      } catch { return show(bundle, 'unread') }
-    }
-    const indexes = await indexRead
-    if (!indexes?.length || indexes.some(result => !('entries' in result) || !result.entries)) return show(bundle, 'unread')
-    const candidates: Candidate[] = []
-    let ineligible = false
-    for (const result of indexes) {
-      const entry = 'entries' in result ? result.entries.get(bundle.name) : undefined
-      if (!entry || !entry.versions.length) continue
-      if (entry.installed !== from) return show(bundle, 'unread')
+  const fingerprint = (b: Bundle) => [b.name,b.version,b.source,b.enabled]
+  const names = new Set(git.map(b => b.name))
+  let marketState: Plan['market'] = market ? 'ready' : 'off'
+  const urls = market && names.size ? await market.indexes().then(list => [...new Set(list.map(i=>i.url))])
+    .catch(() => {marketState='failed';return [] as string[]}) : []
+  const total = urls.length + npm.length
+  let completed = 0
+  const advance = () => progress?.(++completed,total)
+  progress?.(0,total)
+  const inventory = identity(git.map(fingerprint))
+  const indexRead = bounded(urls,3,async url => {
+    const result = await cache.git.read(identity([url,inventory]),mode,force => loadIndex(market!,url,names,force))
+    advance()
+    return {url,...result}
+  })
+  const registryRead = bounded(npm,3,async b => {
+    const row = byName.get(b.name)!
+    const result = await cache.npm.read(identity(fingerprint(b)),mode,async () => {
+      const listing = await manager.versions(b.name)
+      if (listing.installed !== b.version) throw Error('changed')
+      return listing
+    })
+    const listing = result.value
+    const target = listing?.versions.find(v => v.bundle && !v.deprecated && !v.incompatible && onChannel(b.version!,v.version))
+    if (!listing || result.failed) { row.reason='unread'; row.previous=target?.version }
+    else if (!target) row.reason = listing.omitted ? 'unread' : listing.versions.length ? 'ineligible' : 'current'
+    else row.candidate = candidate({...base(b,target.version),kind:'registry',registry:listing.registry})
+    advance()
+  })
+  const [indexes] = await Promise.all([indexRead,registryRead])
+  for (const b of git) {
+    const row = byName.get(b.name)!
+    const options: Candidate[] = []
+    const unverified: {version:string;spec:string}[]=[]
+    let ineligible = false, mismatch = false
+    for (const {url,value,failed} of indexes) {
+      const entry = value?.entries.get(b.name)
+      if (!entry?.versions.length) continue
+      if (entry.installed !== b.version) { mismatch = true; continue }
       for (const version of entry.versions) {
         if (!version.update) continue
-        if (!version.compatible || !onChannel(from, version.version)) { ineligible = true; continue }
-        candidates.push({...baseCandidate(bundle, from, version.version),
-          kind: 'git', spec: version.spec, index: result.url})
+        if (!version.compatible || !onChannel(b.version!,version.version)) { ineligible=true; continue }
+        if (failed) {
+          unverified.push(version)
+          if (!row.previous || compare(parse(version.version),parse(row.previous))>0) row.previous=version.version
+          continue
+        }
+        options.push({...base(b,version.version),kind:'git',spec:version.spec,index:url})
       }
     }
-    if (!candidates.length) return show(bundle, ineligible ? 'ineligible' : 'current')
-    candidates.sort((a, b) => compare(parse(b.to), parse(a.to)))
-    const top = candidates[0]
-    if (candidates.some(other => compare(parse(top.to), parse(other.to)) === 0 && other.spec !== top.spec))
-      return show(bundle, 'conflict')
-    return {...baseRow(bundle), candidate: top}
-  })
-  const sources: Source[] = (await indexRead ?? []).map(item =>
-    !('at' in item) ? {url: item.url, failed: true} : {url: item.url, at: item.at})
-  return {rows, sources, market: marketState, at: Date.now()}
+    options.sort((a,b) => compare(parse(b.to),parse(a.to)))
+    const top = options[0]
+    if (mismatch) row.reason = 'unread'
+    else if (!top) row.reason = !indexes.length || indexes.some(r=>r.failed) ? 'unread' : ineligible ? 'ineligible' : 'current'
+    else if (options.some(o=>compare(parse(top.to),parse(o.to))===0 && o.spec!==top.spec) ||
+      unverified.some(o=>compare(parse(top.to),parse(o.version))===0 && o.spec!==top.spec)) row.reason='conflict'
+    else row.candidate = candidate(top)
+  }
+  const sources: Source[] = indexes.map(({url,value,failed}) =>
+    failed ? {url,failed:true} : {url,at:value?.at})
+  return {rows,sources,market:marketState,at:Date.now()}
 }

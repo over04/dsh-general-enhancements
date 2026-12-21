@@ -1,4 +1,5 @@
 /** Refresh a configured Discover index without replacing DSH's search, parser, or source. */
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {randomUUID} from 'node:crypto'
 import {record} from './service.js'
 
@@ -88,36 +89,82 @@ function revalidateDuring<T>(url: URL, read: () => T): T {
     headers.set('pragma','no-cache')
     return freshIndexURL(url,prior,init.signal).then(address => prior(address,{...init,headers}))
   }
-  // Both supported Host builds start their HTTP fetch in the same synchronous
+  // Legacy 0.2 has no separate HTTP reader. Its fetch starts in the same synchronous
   // call stack as document(). Restore before any promise settles, including
   // on errors. Do not install a persistent global fetch wrapper.
   try { globalThis.fetch = fresh } catch { return read() }
   try { return read() } finally { if (globalThis.fetch === fresh) globalThis.fetch = prior }
 }
 
-export function enableDiscoverRevalidation(service: unknown): () => void {
+// RC.4 separates transport from native parsing and size checks. Scope the
+// override to this service and the async call chain of a forced HTTP read.
+type Failure = (message:string, cause?:unknown)=>Error
+function installReader(market:Record<string,unknown>, force:AsyncLocalStorage<string>): (()=>void)|undefined {
+  const original=market.fetchIndexBody, consume=market.readBody
+  if (typeof original!=='function'||typeof consume!=='function') return
+  const old=Object.getOwnPropertyDescriptor(market,'fetchIndexBody')
+  const body=async function(this:unknown,url:string,signal:AbortSignal,failed:Failure) {
+    if (force.getStore()!==url) return Reflect.apply(original,this,[url,signal,failed])
+    let response: Response
+    try {
+      const address=await freshIndexURL(new URL(url),fetch,signal)
+      response=await fetch(address,{signal,redirect:'error',headers:{accept:'application/json',
+        'cache-control':'no-cache',pragma:'no-cache'}})
+    } catch (err) { throw failed('Index request failed',err) }
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw failed('HTTP '+response.status)
+    }
+    return Reflect.apply(consume,this,[response,failed])
+  }
+  try { Object.defineProperty(market,'fetchIndexBody',{configurable:true,writable:true,value:body}) }
+  catch { return }
+  return () => {
+    if (Object.getOwnPropertyDescriptor(market,'fetchIndexBody')?.value!==body) return
+    if (old) Object.defineProperty(market,'fetchIndexBody',old)
+    else Reflect.deleteProperty(market,'fetchIndexBody')
+  }
+}
+
+const batchRead=new AsyncLocalStorage<boolean>()
+export function readingPlan<T>(read:()=>T):T { return batchRead.run(true,read) }
+
+export function enableDiscoverRevalidation(service: unknown,onRefresh?:()=>void): () => void {
   const market = record(service)
   const original = market?.document as ReadDocument | undefined
   if (!market || typeof original !== 'function' || typeof market.search !== 'function' ||
       typeof market.fetchIndex !== 'function' || !(market.pending instanceof Map)) return () => {}
+  const force = new AsyncLocalStorage<string>()
+  const restoreReader = installReader(market,force)
   const old = Object.getOwnPropertyDescriptor(market,'document')
   const pending = market.pending as Map<string,Promise<unknown>>
   let active = true
   const read: ReadDocument = async function(url,refresh,fetchedAt) {
     const address = active && refresh === true ? httpAddress(url) : undefined
-    if (!address || address.href !== url) return original.call(this,url,refresh,fetchedAt)
+    const native=()=>original.call(this,url,refresh,fetchedAt)
+    if (!active || refresh!==true) return native()
+    const external=!batchRead.getStore()
+    if (!address || address.href!==url) {
+      const result=await native()
+      if (active && external) onRefresh?.()
+      return result
+    }
     // A separate normal read may already be in flight for the same URL.
     // Do not count its potentially cached response as a forced refresh.
     const inFlight = pending.get(url)
     if (inFlight) await inFlight.catch(() => {})
-    return active ? revalidateDuring(address,() => original.call(this,url,refresh,fetchedAt))
-      : original.call(this,url,refresh,fetchedAt)
+    if (!active) return native()
+    const result=await (restoreReader ? force.run(url,native) : revalidateDuring(address,native))
+    if (active && external) onRefresh?.()
+    return result
   }
   try {
     Object.defineProperty(market,'document',{configurable:true,writable:true,value:read})
-  } catch { return () => {} }
+  } catch { restoreReader?.(); return () => {} }
   return () => {
     active = false
+    restoreReader?.()
+    force.disable()
     if (Object.getOwnPropertyDescriptor(market,'document')?.value !== read) return
     if (old) Object.defineProperty(market,'document',old)
     else Reflect.deleteProperty(market,'document')

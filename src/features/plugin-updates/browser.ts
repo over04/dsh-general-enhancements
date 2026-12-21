@@ -1,4 +1,4 @@
-import {bulkPath, bulkProtocol, cleanView, decodeBadRequest, decodeView, draftKey, tabHeader, tabKey, validSelection, validTab,
+import {bulkPath, bulkProtocol, cleanView, decodeBadRequest, decodeView, draftKey, tabKey, validTab,
   type Action, type BadRequest, type View} from './batch-protocol.js'
 
 export function getStored(key: string): string | null {
@@ -22,15 +22,13 @@ export function bulkEndpoint(base: string, origin: string): URL {
   if (url.origin !== origin) throw Error('invalid update service origin')
   return url
 }
-function selection(view: View): readonly number[] {
-  if (view.phase !== 'ready' || !view.ticket) return []
+function readDraft(): Set<string> | undefined {
   try {
-    const saved = JSON.parse(getStored(draftKey) ?? 'null') as {ticket?: unknown; selected?: unknown} | null
-    if (saved?.ticket === view.ticket && validSelection(saved.selected) &&
-        saved.selected.every(index => index < view.items.length)) return saved.selected
-  } catch { /* malformed storage does not make the module unusable */ }
-  return view.items.map((_,index) => index)
+    const stored: unknown = JSON.parse(getStored(draftKey) ?? 'null')
+    if (Array.isArray(stored) && stored.every(key => typeof key === 'string')) return new Set(stored)
+  } catch { /* A missing draft must not prevent a preview. */ }
 }
+
 type Problem = 'connection' | 'timeout' | 'route' | 'service' | 'access' | 'missing' | 'request' | 'version'
 export interface ClientState {
   view: View; selected: readonly number[]; pending: boolean; write?: Action['action']; problem?: Problem
@@ -43,9 +41,27 @@ export class BulkClient {
   private listeners = new Set<Listener>()
   private active?: AbortController
   private visible = false
-  private recovering = false
   private disposed = false
   private timer?: number
+  private expiry?: number
+  private deadline = 0
+  private failures = 0
+  private draft = readDraft()
+  private remember(view: View, selected: readonly number[]) {
+    this.draft = new Set(selected.flatMap(i => view.items[i]?.key ?? []))
+    setStored(draftKey,JSON.stringify([...this.draft]))
+  }
+  forgetSelection() {
+    this.draft = undefined
+    setStored(draftKey,null)
+  }
+  private selection(view: View): readonly number[] {
+    if (view.phase === 'refreshing') return this.state.selected
+    if (view.phase !== 'ready' || !view.ticket || view.protocol !== bulkProtocol) return []
+    const next = view.items.flatMap((item,i) => !this.draft || item.key && this.draft.has(item.key) ? [i] : [])
+    if (!view.stale && view.items.length) this.remember(view,next)
+    return next
+  }
   get = () => this.state
   subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener)
@@ -59,26 +75,24 @@ export class BulkClient {
   monitor(visible: boolean, recovering = false) {
     this.visible = visible
     if (recovering) {
-      this.recovering = true
       this.patch({pending:true})
       void this.request()
     }
-    if (!visible) window.clearTimeout(this.timer)
-    else if (!recovering) this.schedule()
+    if (!recovering) this.schedule()
   }
-  preview = () => {
+  preview = (mode?: 'force'|'failed') => {
     if (this.state.tracking || this.state.view.phase === 'running') return
-    this.recovering = false
-    void this.request({action:'preview'})
+    void this.request({action:'preview',mode})
   }
   retry = () => {
-    if (this.state.tracking || this.state.view.phase === 'running') void this.request()
-    else this.preview()
+    const {view,problem,tracking} = this.state
+    if (tracking || view.phase === 'running' || problem === 'connection' || problem === 'timeout') void this.request()
+    else this.preview(!problem && view.unread && !view.issues.some(i=>i.reason==='conflict') ? 'failed' : 'force')
   }
   private changeSelection(selected: number[]) {
     const {pending,view,tracking} = this.state
     if (pending || tracking || view.phase !== 'ready' || view.stale || !view.ticket) return
-    setStored(draftKey,JSON.stringify({ticket:view.ticket,selected}))
+    this.remember(view,selected)
     this.patch({selected})
   }
   select = (index: number, checked: boolean) => {
@@ -89,6 +103,7 @@ export class BulkClient {
   selectAll = (checked: boolean) => this.changeSelection(checked ? this.state.view.items.map((_,index) => index) : [])
   start = () => {
     const {view,selected,problem,tracking,pending} = this.state
+    if (this.deadline && Date.now() >= this.deadline) { this.patch({view:{...view,stale:true}}); return }
     if (view.phase === 'ready' && view.protocol === bulkProtocol && view.ticket &&
         !view.stale && !problem && !tracking && !pending && selected.length) {
       void this.request({action:'start',ticket:view.ticket,selected:[...selected]})
@@ -100,21 +115,32 @@ export class BulkClient {
   }
   dispose(): void {
     this.disposed = true
+    window.clearTimeout(this.expiry)
     window.clearTimeout(this.timer)
     this.active?.abort()
     this.listeners.clear()
   }
   private schedule() {
     window.clearTimeout(this.timer)
-    if (this.disposed || !this.visible) return
+    if (this.disposed || this.active) return
     const {problem,view,tracking} = this.state
-    // Before confirmation, let the user retry explicitly rather than polling a
-    // wrong address forever. After confirming, only query the receipt.
-    if (problem === 'access' || problem === 'route' || problem === 'service' || problem === 'request' || problem === 'version') return
-    const busy = view.phase === 'running' || (view.phase === 'refreshing' && !problem)
-    if (tracking || busy || this.recovering && (problem === 'timeout' || problem === 'connection')) {
-      this.timer = window.setTimeout(() => { void this.request() },problem || document.hidden ? 2200 : 600)
-    }
+    const transient = problem === 'timeout' || problem === 'connection'
+    if (problem && !transient) return
+    const busy = tracking || view.phase === 'running' || view.phase === 'refreshing'
+    if (!busy && !transient) return
+    if (!this.visible && transient && this.failures >= 5) return
+    const delay = transient ? Math.min(15000,1000 * 2 ** Math.min(4,this.failures++))
+      : !this.visible || document.hidden ? 2500 : 650
+    this.timer = window.setTimeout(() => { void this.request() },delay)
+  }
+  private expire(view: View) {
+    window.clearTimeout(this.expiry)
+    this.deadline = 0
+    if (view.phase!=='ready' || view.stale || view.expiresIn===undefined) return
+    this.deadline = Date.now()+view.expiresIn
+    this.expiry=window.setTimeout(() => {
+      if (this.state.view === view) this.patch({view:{...view,stale:true}})
+    },view.expiresIn)
   }
   private async request(action?: Action): Promise<void> {
     if (this.disposed || this.state.write || (!action && this.active)) return
@@ -123,19 +149,19 @@ export class BulkClient {
       this.active?.abort()
       this.patch({pending:true,write:action.action,problem:undefined,status:undefined,issue:undefined,
         ...(action.action === 'start' ? {tracking:true} : {}),
-        ...(action.action === 'preview' ? {view:cleanView(),selected:[]} : {})})
+        ...(action.action === 'preview' && this.state.view.phase === 'done' ? {view:cleanView(),selected:[]} : {})})
     } else if (this.state.problem) this.patch({pending:true})
     const control = this.active = new AbortController()
-    const timeout = window.setTimeout(() => control.abort(),7000)
+    // Only bound a stalled exchange. A slow index or install has no UI deadline.
+    // After a lost response, only poll status. Never resubmit a command.
+    const timeout = window.setTimeout(() => control.abort(),30_000)
     let stage: 'route' | 'network' | 'response' = 'route'
     try {
       const endpoint = bulkEndpoint(document.baseURI,location.origin)
-      const headers: Record<string,string> = {[tabHeader]:this.id}
-      if (action) headers['content-type'] = 'application/json'
       stage = 'network'
       const response = await fetch(endpoint,{
-        method:action ? 'POST' : 'GET', cache:'no-store', credentials:'same-origin', headers, redirect:'manual',
-        signal:control.signal, ...(action ? {body:JSON.stringify(action)} : {}),
+        method:'POST', cache:'no-store', credentials:'same-origin', redirect:'manual', signal:control.signal,
+        headers:{'content-type':'application/json'}, body:JSON.stringify({tab:this.id,...(action ?? {action:'status'})}),
       })
       if (this.active !== control || this.disposed) return
       stage = 'response'
@@ -146,12 +172,21 @@ export class BulkClient {
       }
       const isJSON = /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')
       if (http === 400) {
-        const issue = isJSON ? decodeBadRequest(await response.json().catch(() => undefined)) : undefined
+        const reply = isJSON ? await response.json().catch(() => undefined) : undefined
         if (this.active !== control || this.disposed) return
+        if (typeof reply?.protocol === 'number' && reply.protocol !== bulkProtocol) {
+          this.patch({problem:'version',status:http})
+          return
+        }
+        const issue = decodeBadRequest(reply)
         // A recognized rejection happened before start was accepted. For an
         // unrecognized proxy reply, keep the receipt/retry read-only.
         this.patch({problem:'request',status:http,issue,
           ...(issue && action?.action === 'start' ? {tracking:false} : {})})
+        return
+      }
+      if (http===408 || http===429 || http>=500) {
+        this.patch({problem:'connection',status:http})
         return
       }
       if (!response.ok && http !== 409) { this.patch({problem:'service',status:http}); return }
@@ -160,10 +195,13 @@ export class BulkClient {
       }
       const view = decodeView(await response.json())
       if (this.active !== control || this.disposed) return
-      const missing = view.phase === 'idle' && (this.recovering || this.state.tracking)
-      this.patch({view, selected:selection(view), tracking:view.phase === 'running',
-        problem:view.protocol !== bulkProtocol ? 'version' : missing ? 'missing' : undefined, status:undefined,issue:undefined})
-      this.recovering = false
+      this.failures=0
+      this.expire(view)
+      const missing = view.phase === 'idle'
+      const replaced = http===409 && view.ticket!==this.state.view.ticket
+      this.patch({view, selected:this.selection(view), tracking:view.phase === 'running',
+        problem:view.protocol !== bulkProtocol ? 'version' : missing ? 'missing' : replaced ? 'request' : undefined,
+        status:undefined,issue:undefined})
     } catch {
       if (this.active === control) {
         const problem = control.signal.aborted ? 'timeout' : stage === 'route' ? 'route'

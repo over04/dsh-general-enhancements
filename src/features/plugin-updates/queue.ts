@@ -1,14 +1,15 @@
 /** Run confirmed targets through the official Remote, strictly one at a time. */
-import {makePlan, sameBundle, type Plan} from './plan.js'
-import type {Candidate, Manager, Market, Step} from './service.js'
+import {makePlan, sameBundle, PlanCache, type Mode, type Plan} from './plan.js'
+import type {Candidate, Failure, Manager, Market, Step} from './service.js'
 
 export type Status = 'queued' | 'starting' | Step | 'applied' | 'restart' | 'stale'
   | 'failed' | 'restored' | 'restore-failed' | 'approval' | 'cancelled' | 'unknown' | 'not-run'
-export interface Job { item: Candidate; status: Status; oldVersionRestored?: boolean }
+export interface Job { item: Candidate; status: Status; oldVersionRestored?: boolean; version?: string; failure?: Failure }
 export interface State {
   readonly phase: 'idle' | 'refreshing' | 'ready' | 'running' | 'done' | 'error'
   readonly marketAvailable: boolean
   readonly plan?: Plan
+  readonly checking?: {completed:number; total:number}
   readonly stale?: boolean
   readonly jobs: readonly Job[]
   readonly stop?: boolean
@@ -24,7 +25,8 @@ export class Queue {
   private generation = 0
   private alive = true
   private active?: {id: string; index: number}
-  constructor(private manager: Manager, private guard: Guard, private requestId: () => string) {}
+  constructor(private manager: Manager, private guard: Guard, private requestId: () => string,
+    private cache = new PlanCache()) {}
   get = (): State => this.snapshot
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -58,12 +60,14 @@ export class Queue {
   progress(id: string, step: Step): void {
     if (this.active?.id === id) this.job(this.active.index, step)
   }
-  async refresh(): Promise<void> {
+  async refresh(mode: Mode = 'cached'): Promise<void> {
     if (!this.alive || this.snapshot.phase === 'running' || this.snapshot.phase === 'refreshing') return
     const generation = ++this.generation
-    this.patch({phase: 'refreshing', plan: undefined, jobs: [], stale: false, stop: false, message: undefined})
+    this.patch({phase: 'refreshing', checking: undefined, jobs: [], stale: false, stop: false, message: undefined})
     try {
-      const plan = await makePlan(this.manager, this.market)
+      const plan = await makePlan(this.manager, this.market, this.cache, mode, (completed,total) => {
+        if (generation === this.generation) this.patch({checking:{completed,total}})
+      })
       if (generation !== this.generation) this.patch({phase: 'error', message: 'changed', stale: true})
       else this.patch({phase: 'ready', plan})
     } catch { this.patch({phase: 'error', message: 'refresh'}) }
@@ -99,7 +103,8 @@ export class Queue {
     this.job(index, 'starting')
     const read = async () => (await this.manager.bundles()).find(bundle => bundle.name === item.name)
     try {
-      if (!sameBundle(await read(), item)) { this.job(index, 'stale'); return true }
+      const prior = await read()
+      if (!sameBundle(prior, item)) { this.job(index, 'stale',{version:prior?.version}); return true }
       if (!this.alive || this.snapshot.stop) { this.job(index, 'not-run'); return false }
       const id = this.requestId()
       this.active = {id, index}
@@ -108,6 +113,10 @@ export class Queue {
       if (!this.alive) return false
       const {result, restore, from, to, step} = update
       const current = await read()
+      this.job(index,this.snapshot.jobs[index].status,{
+        version:current?.installed ? current.version : undefined,
+        failure:restore?.failure ?? result.failure,
+      })
       if (to !== item.to || (from !== item.from && !(step === 'check' && !result.changed)))
         return this.halt(index, 'unknown')
       if (result.application === 'applied' || result.application === 'restart-required') {

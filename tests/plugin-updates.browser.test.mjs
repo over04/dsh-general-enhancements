@@ -139,9 +139,10 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
     server = run(['web','--patch',patch,'--host','127.0.0.1','--port','0','--no-open'],env,workspace)
     const url = await urlOf(server)
     const route = new URL('/api/dsh-general-enhancements/plugin-updates',url)
-    const tab = {'x-dsh-general-bulk-tab':'ab'.repeat(16)}
+    const tab = 'ab'.repeat(16)
+    const headers = {origin:route.origin,'sec-fetch-site':'same-origin','content-type':'application/json'}
     if (!stock) {
-      const unauth = await fetch(route,{headers:tab})
+      const unauth = await fetch(route,{method:'POST',headers,body:JSON.stringify({action:'status',tab})})
       assert.ok([401,403].includes(unauth.status),'bulk endpoint must require DSH owner authentication')
     }
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
@@ -156,15 +157,17 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
           if (screenshotDir) await page.screenshot({path:join(screenshotDir,mode+'-'+name+'.jpg'),type:'jpeg',quality:76,scale:'css',animations:'disabled'})
         }
         await openPlugins(page,url)
+        const welcome=page.getByRole('button',{name:'Continue',exact:true})
+        if (await welcome.waitFor({timeout:1000}).then(()=>true,()=>false)) await welcome.click()
         const installedBar = page.locator('[data-plugin-toolbar]:not([hidden])')
-        const batch = installedBar.getByRole('button',{name:'Update all',exact:true})
+        const batch = installedBar.getByRole('button',{name:'Updates',exact:true})
         if (!stock) {
           await batch.waitFor()
           assert.equal(await batch.evaluate(node => node.closest('[data-dsh-general-installed-updates]') !== null),true)
-          const owner = await page.request.get(route.href,{headers:tab})
+          const owner = await page.request.post(route.href,{headers,data:{action:'status',tab}})
           assert.equal(owner.status(),200,await owner.text())
-          const crossSite = await page.request.post(route.href,{data:{action:'preview'},
-            headers:{...tab,origin:'https://example.invalid','sec-fetch-site':'cross-site'}})
+          const crossSite = await page.request.post(route.href,{data:{action:'preview',tab},
+            headers:{...headers,origin:'https://example.invalid','sec-fetch-site':'cross-site'}})
           assert.equal(crossSite.status(),403)
         }
         await shot('installed')
@@ -173,7 +176,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         await page.getByRole('tab',{name:'Discover',exact:true}).click()
         const toolbar = page.locator('[data-discover-toolbar]')
         await toolbar.waitFor()
-        assert.equal(await page.getByRole('button',{name:'Update all',exact:true}).count(),0,
+        assert.equal(await page.getByRole('button',{name:'Updates',exact:true}).count(),0,
           'Discover has no bulk-update action')
         const stockRefresh = toolbar.locator('button').filter({
           has:page.locator('[data-icon="dsw-icon-refresh-outline-regular"]'),
@@ -202,14 +205,20 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         const dialog = page.locator('[data-dsh-general-bulk-dialog]')
         await dialog.waitFor()
         if (native) {
-          const start = count => page.getByRole('button',{name:'Start update ('+count+')',exact:true})
+          const start = count => page.getByRole('button',{name:count?'Update selected ('+count+')':'Update selected',exact:true})
           const choose = name => dialog.locator('[data-update-name="'+name+'"]').getByRole('checkbox')
           const selection = () => [choose(updateNames[0]),choose(updateNames[1])]
           await start(2).waitFor({timeout:9500})
           await shot('confirm')
+          assert.equal(await dialog.getByRole('tab').count(),0)
+          await choose(updateNames[1]).uncheck()
+          await dialog.getByRole('button',{name:'Force refresh',exact:true}).click()
+          await start(1).waitFor({timeout:16000})
+          assert.equal(await choose(updateNames[1]).isChecked(),false)
+          await choose(updateNames[1]).check()
           assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'opening never starts a plugin update')
-          const clear = page.getByRole('button',{name:'Clear selection',exact:true})
-          const all = page.getByRole('button',{name:'Select all',exact:true})
+          const clear = page.getByRole('checkbox',{name:'Select all',exact:true})
+          const all = clear
           await clear.click()
           await start(0).waitFor()
           assert.equal(await start(0).isDisabled(),true)
@@ -217,10 +226,10 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
           await all.click()
           await start(2).waitFor()
           for (const box of selection()) assert.equal(await box.isChecked(),true)
-          await page.getByRole('button',{name:'Cancel',exact:true}).click()
+          await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).first().click()
           assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'cancel writes nothing')
           if (mode === modes.at(-1)) {
-            const cancel = page.getByRole('button',{name:'Cancel',exact:true})
+            const cancel = page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).first()
             // Simulate a same-origin reverse proxy prefix, and its SPA
             // fallback HTML instead of JSON; no production user is involved.
             await page.evaluate(() => {
@@ -233,9 +242,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
             const proxy = async intercept => {
               prefixed++
               if (proxyMode === 'html') return intercept.fulfill({status:200,contentType:'text/html',body:'<p>fixture proxy fallback</p>'})
-              const headers = await intercept.request().allHeaders()
-              if (proxyMode === 'drop-tab') delete headers['x-dsh-general-bulk-tab']
-              const response = await intercept.fetch({url:route.href,maxRedirects:0,headers})
+              const response = await intercept.fetch({url:route.href,maxRedirects:0})
               if (proxyMode !== 'old-host') return intercept.fulfill({response})
               const body = await response.json()
               delete body.protocol
@@ -244,20 +251,16 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
             const prefix = '**/fixture-dsh'+route.pathname
             await page.route(prefix,proxy)
             await batch.click()
-            await dialog.getByText('The update service address is unavailable. Reload DSH. (HTTP 200)',{exact:true}).waitFor()
-            assert.equal(await page.getByRole('button',{name:'Start update',exact:true}).isDisabled(),true)
+            await dialog.getByText('Update service unavailable. Reload the page.',{exact:true}).waitFor()
+            assert.equal(await page.getByRole('button',{name:/^Update selected/}).count(),0)
             assert.ok(prefixed > 0)
             assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false)
             const retry = page.getByRole('button',{name:'Retry',exact:true})
-            proxyMode = 'drop-tab'
-            await retry.click()
-            await dialog.getByText('DSH did not receive the update window ID. Check that your proxy forwards request headers. (HTTP 400)',
-              {exact:true}).waitFor()
             proxyMode = 'old-host'
             await retry.click()
-            await dialog.getByText('The page and DSH Host have different update plugin versions. Reload DSH and try again.',
+            await dialog.getByText('Update components do not match. Reload DSH.',
               {exact:true}).waitFor()
-            assert.equal(await page.getByRole('button',{name:'Start update',exact:true}).isDisabled(),true)
+            assert.equal(await page.getByRole('button',{name:/^Update selected/}).count(),0)
             assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'a mismatched host never starts an update')
             proxyMode = 'live'
             await retry.click()
@@ -288,12 +291,16 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
                   timer = setTimeout(() => reject(Error('native target did not reach the fixture registry')),15500)
                 })])
               } finally {clearTimeout(timer)}
+              await page.keyboard.press('Escape')
+              await dialog.waitFor({state:'hidden'})
+              await installedBar.locator('[data-dsh-general-update-all]').click()
+              await dialog.locator('[data-update-status="installing"]').waitFor()
               await page.reload({waitUntil:'domcontentloaded'})
               await dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="installing"]').waitFor({timeout:9500})
               assert.equal(await dialog.locator('[data-update-name="dge-fixture-rollback"]').count(),0)
               assert.equal(await start(1).count(),0,'reopened dialog must not ask for a second start')
               await shot('refresh-during-update')
-              if (screenshotDir) await page.getByRole('dialog',{name:'Update plugins',exact:true})
+              if (screenshotDir) await page.getByRole('dialog',{name:'Plugin updates',exact:true})
                 .screenshot({path:join(screenshotDir,mode+'-retained-dialog.jpg'),type:'jpeg',quality:76,scale:'css',animations:'disabled'})
             } finally {hold.release()}
             const updated = dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="applied"]')
@@ -319,8 +326,12 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
           }
         } else {
           await dialog.getByText('No updates available',{exact:true}).waitFor()
+          const before=served
+          await dialog.getByRole('button',{name:'Force refresh'}).click()
+          await dialog.getByText('No updates available',{exact:true}).waitFor()
+          assert.equal(served,before,'no Git targets should read no indexes')
           assert.equal(await dialog.getByRole('button',{name:/^Update \(/}).count(),0)
-          await page.getByRole('button',{name:'Cancel',exact:true}).click()
+          await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).first().click()
         }
       } catch (error) {
         throw Error(mode + ': ' + error.message + '\nUI errors: ' + errors.join('\n') + '\nVisible controls: ' + JSON.stringify(
