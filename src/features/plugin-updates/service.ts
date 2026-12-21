@@ -26,6 +26,7 @@ export interface Candidate {
   kind: 'registry' | 'git'; registry?: Registry; spec?: string; index?: string
 }
 interface Fn { (...args: unknown[]): Promise<unknown> }
+type Mode = 'remote' | 'host'
 interface HostOptions { force: boolean; offset: number; fetchedAt?: number }
 export interface Manager {
   bundles(): Promise<Bundle[]>
@@ -61,11 +62,13 @@ function list<T>(value: unknown, decode: (item: unknown) => T): T[] {
   if (!Array.isArray(value)) throw Error('invalid-response')
   return value.map(decode)
 }
-function fn(target: unknown, name: string): Fn {
+function fn(target: unknown, name: string, mode: Mode): Fn {
   const method = object(target)[name]
   if (typeof method !== 'function') throw Error('unavailable')
   return async (...args) => {
-    const answer = object(await Reflect.apply(method, target, args))
+    const raw = await Reflect.apply(method,target,args)
+    if (mode === 'host') return raw
+    const answer = object(raw)
     if (answer.ok !== true) throw Error('remote-refused')
     return answer.value
   }
@@ -108,8 +111,8 @@ function update(raw: unknown): Update {
   return { from: item.from, to: string(item.to), step: item.step, result: change(item.result),
     restore: item.restore === undefined ? undefined : change(item.restore) }
 }
-export function bindManager(raw: unknown): Manager {
-  const bundles = fn(raw, 'listBundles'), versions = fn(raw, 'listVersions'), apply = fn(raw, 'updateBundle')
+export function bindManager(raw: unknown, mode: Mode = 'remote'): Manager {
+  const bundles = fn(raw, 'listBundles',mode), versions = fn(raw, 'listVersions',mode), apply = fn(raw, 'updateBundle',mode)
   let useOptions: boolean | undefined
   return {
     bundles: async () => {
@@ -132,8 +135,8 @@ export function bindManager(raw: unknown): Manager {
     })),
   }
 }
-export function bindMarket(raw: unknown): Market {
-  const indexes = fn(raw, 'listIndexes'), search = fn(raw, 'search')
+export function bindMarket(raw: unknown, mode: Mode = 'remote'): Market {
+  const indexes = fn(raw, 'listIndexes',mode), search = fn(raw, 'search',mode)
   return {
     indexes: async () => list(await indexes(), raw => ({url: string(object(raw).url)})),
     page: async (url, {force, offset, fetchedAt}) => {

@@ -9,9 +9,11 @@ const {outputFiles} = await build({
     "export * from './src/features/plugin-updates/service.ts'",
     "export * from './src/features/plugin-updates/plan.ts'",
     "export * from './src/features/plugin-updates/queue.ts'",
+    "export * from './src/features/plugin-updates/host.ts'",
+    "export * from './src/features/plugin-updates/batch-protocol.ts'",
   ].join('\n')},
 })
-const {bindManager, bindMarket, makePlan, Queue} = await import(
+const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkPath, tabHeader} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 const managed = (name, version = '1.0.0', extra = {}) => ({
   name, version, installed:true, enabled:true, official:false, update:'registry', source:'^' + version, ...extra,
@@ -214,4 +216,92 @@ test('a changed source invalidates confirmation; a held cross-tab lock never sta
   await held.queue.refresh(); await held.queue.start(held.queue.get().plan)
   assert.equal(held.calls.length,0)
   assert.equal(held.queue.get().message,'busy')
+})
+
+const pane = '1'.repeat(32), otherPane = '2'.repeat(32)
+const endpoint = 'http://localhost:49001' + bulkPath
+async function hostCall(runs, body, tab = pane, extraHeaders = {}) {
+  const response = await runs.fetch(new Request(endpoint,{
+    method:body ? 'POST' : 'GET',
+    headers:{[tabHeader]:tab,host:'localhost:49001',origin:'http://localhost:49001',
+      'sec-fetch-site':'same-origin','content-type':'application/json',...extraHeaders},
+    ...(body ? {body:JSON.stringify(body)} : {}),
+  }))
+  return {status:response.status,view:await response.json()}
+}
+async function hostPhase(runs, phase, tab = pane) {
+  for(let i=0;i<40;i++) {
+    const {view} = await hostCall(runs,undefined,tab)
+    if (view.phase === phase) return view
+    await new Promise(resolve => setTimeout(resolve,2))
+  }
+  assert.fail('Host never reached ' + phase)
+}
+function nativeManager(initial, apply) {
+  const state = new Map(initial.map(item => [item.name,item]))
+  const calls = []
+  return {state,calls,manager:bindManager({
+    listBundles: () => [...state.values()],
+    listVersions: name => listed(state.get(name).version,[version('1.1.0')]),
+    updateBundle: async (name,to,options) => {
+      const from = state.get(name).version
+      calls.push({name,options})
+      if (apply) return apply(state,name,from,to)
+      changes(state,name,to)
+      return {from,to,step:'install',result:app('applied')}
+    },
+  },'host')}
+}
+
+test('Host keeps a single confirmed batch through an unrelated browser request; reload never repeats a write', async () => {
+  let entered, release
+  const first = new Promise(resolve => {release = resolve})
+  const pending = new Promise(resolve => {entered = resolve})
+  const {manager,calls} = nativeManager([managed('one'),managed('two')],async (state,name,from,to) => {
+    if (name === 'one') {entered(); await first}
+    changes(state,name,to)
+    return {from,to,step:'install',result:app('applied')}
+  })
+  const runs = makeRuns(manager)
+  try {
+    const initial = await hostCall(runs,{action:'preview'})
+    assert.equal(initial.view.phase,'refreshing')
+    const preview = await hostPhase(runs,'ready')
+    assert.equal(preview.items.length,2)
+    assert.equal('spec' in preview.items[0],false)
+    assert.equal('registry' in preview.items[0],false)
+    assert.deepEqual(calls,[])
+    await hostCall(runs,{action:'start',ticket:preview.ticket})
+    await pending
+    assert.equal((await hostCall(runs)).view.ticket,preview.ticket)
+    assert.equal((await hostCall(runs)).view.phase,'running')
+    assert.equal((await hostCall(runs,undefined,otherPane)).view.phase,'idle')
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.phase,'running')
+    assert.equal(calls.length,1)
+    release()
+    const done = await hostPhase(runs,'done')
+    assert.deepEqual(done.jobs.map(job => job.status),['applied','applied'])
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.phase,'done')
+    assert.deepEqual(calls.map(call => call.name),['one','two'])
+    for (const call of calls) assert.equal('approvedBuilds' in call.options,false)
+  } finally { release(); runs.dispose() }
+})
+
+test('write route rejects cross-site requests, arbitrary targets, mismatched tickets and stale previews', async () => {
+  const {manager,calls} = nativeManager([managed('one')])
+  let offset = 0
+  const runs = makeRuns(manager,() => Date.now()+offset)
+  try {
+    assert.equal((await hostCall(runs,{action:'preview'},pane,{'sec-fetch-site':'cross-site',origin:'https://example.test'})).status,403)
+    assert.equal((await hostCall(runs,{action:'preview',name:'forged'})).status,400)
+    assert.equal((await hostCall(runs)).view.phase,'idle')
+    await hostCall(runs,{action:'preview'})
+    const preview = await hostPhase(runs,'ready')
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,approvedBuilds:['arbitrary']})).status,400)
+    assert.equal((await hostCall(runs,{action:'start',ticket:'ffffffff-ffff-ffff-ffff-ffffffffffff'})).status,409)
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket},otherPane)).status,409)
+    offset = 16*60_000
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.stale,true)
+    assert.deepEqual(calls,[])
+  } finally { runs.dispose() }
 })

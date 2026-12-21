@@ -16,12 +16,12 @@ declare global {
 type Cleanup = () => void
 type Effect = () => void | Cleanup
 interface Scope {effect(effect: Effect, label: string): void}
-interface PluginContext extends Scope {
-  inject: UpdateContext['inject'] & {
+type PluginContext = Scope & {
+  inject: {
     (uses: ['slots'], callback: (scope: Scope & {slots: SlotService}) => void): void
     (uses: ['sessions'], callback: (scope: Scope & {sessions: DshToolSessions}) => void): void
   }
-}
+} & UpdateContext
 window.__ModuleLoader__.load({
   id: 'dsh-general-enhancements',
   factory(require) {

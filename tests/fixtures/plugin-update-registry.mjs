@@ -38,8 +38,17 @@ export async function makeLocalRegistry(dir, baseURL) {
   }
   let published = false
   const downloads = new Set()
+  const counts = new Map()
+  let hold
   return {
-    downloads,
+    downloads, counts,
+    pause(name, version) {
+      let arrived, resume
+      const reached = new Promise(resolve => {arrived = resolve})
+      const until = new Promise(resolve => {resume = resolve})
+      hold = {id:name+'@'+version, arrived, until}
+      return {reached, release:resume}
+    },
     publish() { published = true },
     serve(req,res) {
       const parts = new URL(req.url,baseURL).pathname.split('/').slice(1).map(decodeURIComponent)
@@ -55,8 +64,16 @@ export async function makeLocalRegistry(dir, baseURL) {
       if (op === '-' && file) {
         const version = file.replace(/\.tgz$/, '')
         if (!available.includes(version)) {res.writeHead(404).end(); return}
-        downloads.add(name+'@'+version)
-        res.writeHead(200,{'content-type':'application/octet-stream'}).end(artifacts.get(version).bytes)
+        const id = name+'@'+version
+        downloads.add(id)
+        counts.set(id,(counts.get(id) ?? 0)+1)
+        const send = () => {
+          if (!res.destroyed) res.writeHead(200,{'content-type':'application/octet-stream'}).end(artifacts.get(version).bytes)
+        }
+        if (hold?.id === id) {
+          hold.arrived()
+          void hold.until.then(send)
+        } else send()
       } else if (!op || available.includes(op)) {
         const body = op ? artifacts.get(op).manifest : {
           name, 'dist-tags':{latest:available.at(-1)},
