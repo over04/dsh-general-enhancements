@@ -50,7 +50,7 @@ function harness(initial, updater = async (state, name, from, to) => {
   return {state, calls, queue}
 }
 const targets = queue => queue.get().plan.rows.flatMap(row => row.candidate ?? [])
-function market(read) { return bindMarket({listIndexes: async () => [{url:configured}], search: read}) }
+function market(read) { return bindMarket({listIndexes: () => [{url:configured}], search: read}) }
 function page(entries, fetchedAt = 200, nextOffset = null) { return {entries, fetchedAt, nextOffset} }
 
 test('a failed Host inventory read is not retried with a different signature', async () => {
@@ -119,7 +119,7 @@ test('when configured indexes disagree on same version, no Git write option is o
     updateBundle: () => assert.fail('no updates'),
   })
   const plan = await makePlan(manager,bindMarket({
-    listIndexes: async () => [{url:configured},{url:configured+'-other'}],
+    listIndexes: () => [{url:configured},{url:configured+'-other'}],
     search: async url => page([git('git','1.0.0',[gitVersion('1.1.0',pinned(url === configured ? 'b' : 'c'))])]),
   }))
   assert.equal(plan.rows[0].reason,'conflict')
@@ -505,7 +505,7 @@ test('a failing source retains its old result for display only, independent cand
   const calls=[]
   let fail=false
   const market=bindMarket({
-    listIndexes:async()=>[{url:'https://a.test'},{url:'https://b.test'}],
+    listIndexes:()=>[{url:'https://a.test'},{url:'https://b.test'}],
     search:async (url,query)=>{
       const name=new URL(url).hostname[0]
       calls.push([name,query.refresh])

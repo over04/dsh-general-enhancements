@@ -65,7 +65,7 @@ export interface PluginManager {
   }>
 }
 export interface PluginMarket {
-  listIndexes(): Promise<Index[]>
+  listIndexes(): Index[]
   search(url: string, options: object): Promise<{
     fetchedAt: number; nextOffset: number | null
     entries: Array<{name: string; installation: {installedVersion?: string}; versions: Array<{
@@ -101,7 +101,7 @@ export function bindManager(manager: PluginManager): Manager {
 }
 export function bindMarket(market: PluginMarket): Market {
   return {
-    indexes: () => market.listIndexes(),
+    indexes: async () => market.listIndexes(),
     async page(url,{force,offset,fetchedAt}) {
       const answer = await market.search(url,{sort:{kind:'index'},limit:100,offset,
         ...(force ? {refresh:true} : {}), ...(fetchedAt !== undefined ? {fetchedAt} : {})})
