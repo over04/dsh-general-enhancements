@@ -71,9 +71,12 @@ export class Queue {
   stop(): void {
     if (this.snapshot.phase === 'running') this.patch({stop: true, message: 'stopped'})
   }
-  async start(plan: Plan): Promise<void> {
+  async start(plan: Plan, selected?: readonly number[]): Promise<void> {
     if (!this.alive || this.snapshot.phase !== 'ready' || this.snapshot.stale || this.snapshot.plan !== plan) return
-    const candidates = plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
+    const all = plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
+    if (selected?.some(i => !Number.isSafeInteger(i) || i < 0 || i >= all.length) ||
+        (selected && new Set(selected).size !== selected.length)) return
+    const candidates = selected ? selected.map(index => all[index]) : all
     if (candidates.length === 0) return
     this.patch({phase: 'running', stop: false, message: undefined,
       jobs: candidates.map(item => ({item, status: 'queued'}))})

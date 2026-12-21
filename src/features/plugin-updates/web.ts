@@ -26,9 +26,11 @@ interface ModalProps {
 }
 interface TagProps {tone?: 'info' | 'neutral' | 'success' | 'warning'; children?: React.ReactNode}
 interface TooltipProps {label: string; side?: 'bottom'; portal?: boolean; delayMs?: number; focusDelayMs?: number; children?: React.ReactNode}
+interface CheckboxProps {checked: boolean; onChange(next: boolean): void; label: string; disabled?: boolean}
 type Icon = React.ComponentType<{size?: number; 'aria-hidden'?: boolean}>
 interface Primitives {
   Button: React.ComponentType<ButtonProps>; Modal: React.ComponentType<ModalProps>; Tag: React.ComponentType<TagProps>
+  Checkbox?: React.ComponentType<CheckboxProps>
   Tooltip: React.ComponentType<TooltipProps>; IconDownloadOutlineRegular: Icon; IconChevronRightOutlineRegular: Icon
 }
 function isComponent(value: unknown): boolean {
@@ -43,9 +45,11 @@ const zh = {
   action: '全部更新', title: '更新插件', result: '更新结果', checkingVersions: '正在检查更新…',
   available: '暂无可更新的插件', unread: '部分来源无法检查', retry: '重试',
   changed: '更新列表已变更，请重新检查。', error: '无法检查更新。', busy: '另一个窗口正在更新。',
-  cancel: '取消', update: '更新', done: '完成', close: '关闭', stop: '停止队列', stopping: '等待当前项完成…',
-  connecting: '正在恢复更新进度…', disconnected: '连接已中断，正在重新连接。',
-  missing: '宿主未保留这次队列。没有自动重试，请重新检查。', unavailable: '无法连接批量更新服务。',
+  cancel: '取消', update: '开始更新', selectAll:'全选', clear:'取消全选', done: '完成', close: '关闭', stop: '停止队列', stopping: '等待当前项完成…',
+  connecting: '正在读取更新状态…', disconnected: '暂时未能读取更新进度，正在重试。', network: '无法加载更新列表，请重试。',
+  timeout: '读取更新服务超时。', badRoute: '更新服务地址不可用，请重新加载 DSH 页面。',
+  access: '当前 DSH 连接无权访问更新服务，请在所有者连接下打开。',
+  missing: '找不到上次的更新状态。没有自动重试，请重新检查。', unavailable: '更新服务返回错误。',
   source: '来源', registry: 'npm', index: 'Git 索引', restoredOld: '已恢复旧版',
   queued: '排队中', starting: '正在检查', checking: '正在检查', removing: '正在移除旧版',
   installing: '正在安装', restoring: '正在回退', applied: '已更新', restart: '待重启',
@@ -56,9 +60,11 @@ const en: typeof zh = {
   action: 'Update all', title: 'Update plugins', result: 'Update results', checkingVersions: 'Checking for updates…',
   available: 'No updates available', unread: 'Could not check some sources', retry: 'Retry',
   changed: 'The list changed. Check again.', error: 'Could not check for updates.', busy: 'Another window is updating plugins.',
-  cancel: 'Cancel', update: 'Update', done: 'Done', close: 'Close', stop: 'Stop queue', stopping: 'Finishing current update…',
-  connecting: 'Restoring update progress…', disconnected: 'Connection lost. Reconnecting…',
-  missing: 'The Host no longer has this queue. Nothing was retried.', unavailable: 'Bulk update service is unavailable.',
+  cancel: 'Cancel', update: 'Start update', selectAll:'Select all', clear:'Clear selection', done: 'Done', close: 'Close', stop: 'Stop queue', stopping: 'Finishing current update…',
+  connecting: 'Reading update status…', disconnected: 'Could not read update progress. Retrying…', network: 'Could not load the update list. Try again.',
+  timeout: 'The update service timed out.', badRoute: 'The update service address is unavailable. Reload DSH.',
+  access: 'This DSH connection cannot access the update service. Open it as the owner.',
+  missing: 'The previous update state was not found. Nothing was retried.', unavailable: 'The update service returned an error.',
   source: 'Source', registry: 'npm', index: 'Git index', restoredOld: 'Previous version restored',
   queued: 'Queued', starting: 'Checking', checking: 'Checking', removing: 'Removing old version',
   installing: 'Installing', restoring: 'Rolling back', applied: 'Updated', restart: 'Restart required',
@@ -70,8 +76,14 @@ const css = [
   '[data-dsh-general-installed-updates]{display:inline-flex;flex:none}',
   '.dge-bulk-list{list-style:none;margin:0;padding:0;max-block-size: min(48vh,380px);overflow:auto}',
   '.dge-bulk-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;padding:10px 0;min-width:0}',
-  '.dge-bulk-row + .dge-bulk-row{border-top:1px solid var(--dsw-alias-border-neutral,#80808033)}',
+  '.dge-bulk-row + .dge-bulk-row{border-top:.5px solid var(--dsw-alias-border-neutral,#80808033)}',
   '.dge-bulk-row > div{flex:1 1 130px;min-width:0}',
+  '.dge-bulk-select{display:flex;align-items:center;gap:8px;min-inline-size:0}',
+  '.dge-bulk-select label{min-inline-size:0;overflow-wrap:anywhere}',
+  '.dge-bulk-select input{flex:none}',
+  '.dge-bulk-fallback-check{display:inline-flex;gap:8px;align-items:center;cursor:pointer;font-size:13px}',
+  '.dge-bulk-fallback-check input{accent-color:var(--dsw-alias-label-primary);width:14px;height:14px}',
+  '.dge-bulk-select-tools{display:flex;justify-content:flex-end;margin-block-end:2px}',
   '.dge-bulk-label{display:block;margin-bottom:3px;font-size:13px;font-weight:500;overflow-wrap:anywhere}',
   '.dge-bulk-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
   '.dge-bulk-meta [data-old]{text-decoration:line-through;text-decoration-color:var(--dsw-alias-label-tertiary)}',
@@ -106,11 +118,11 @@ class Surface {
     this.patch({visible:true})
     this.client.monitor(true)
     const {phase} = this.client.get().view
-    if (phase !== 'running' && phase !== 'refreshing') this.client.preview()
+    if (phase !== 'running' && phase !== 'refreshing' && !this.client.get().tracking) this.client.preview()
   }
   hide = () => {
     const state = this.client.get()
-    if (state.view.phase === 'running' || state.write === 'start') return
+    if ((state.view.phase === 'running' || state.tracking) && !state.problem) return
     setStored(dialogKey,null)
     this.client.monitor(false)
     this.patch({visible:false})
@@ -129,49 +141,66 @@ function origin(item: Item, t: typeof zh): string {
 function controls(client: BulkClient, surface: Surface, react: UpdateReact, portal: Portal, ui: Primitives) {
   const {createElement:h, Fragment, useSyncExternalStore} = react
   const {Button, Modal, Tag, Tooltip, IconDownloadOutlineRegular: Download, IconChevronRightOutlineRegular: Right} = ui
+  const Checkbox = ui.Checkbox ?? ((props: CheckboxProps) => h('label',{className:'dge-bulk-fallback-check'},
+    h('input',{type:'checkbox',checked:props.checked,disabled:props.disabled,
+      onChange:(event: React.ChangeEvent<HTMLInputElement>) => props.onChange(event.target.checked)}),props.label))
   function Overlay() {
     const t = language()
     const {anchor, visible} = useSyncExternalStore(surface.subscribe, surface.get)
-    const {view,pending,write,problem} = useSyncExternalStore(client.subscribe,client.get)
+    const {view,selected,pending,write,problem,status:http,tracking} = useSyncExternalStore(client.subscribe,client.get)
     const {phase,jobs,stop,items} = view
     const running = phase === 'running', done = phase === 'done', ready = phase === 'ready' && !view.stale
-    const warning = problem === 'connection' ? t.disconnected : problem === 'service' ? t.unavailable
+    const checking = phase === 'refreshing' || write === 'preview'
+    const warning = problem === 'connection' ? tracking ? t.disconnected : t.network
+      : problem === 'timeout' ? t.timeout : problem === 'route' ? t.badRoute
+      : problem === 'service' ? t.unavailable : problem === 'access' ? t.access
       : problem === 'missing' ? t.missing : view.message === 'busy' ? t.busy
       : phase === 'error' || (phase === 'ready' && view.stale)
         ? view.message === 'changed' || view.stale ? t.changed : t.error
         : ready && view.unread ? t.unread : undefined
+    const canRetry = !!problem || phase === 'error' || !!view.stale && !done
+    const checked = new Set(selected)
+    const allChecked = items.length > 0 && items.length === checked.size
     const toolbar = anchor && portal(h(Tooltip,{label:t.action,side:'bottom',portal:true,delayMs:500,focusDelayMs:500},
       h(Button,{variant:'outline',size:'sm',icon:h(Download,{size:14}),
         'aria-label':t.action,'aria-haspopup':'dialog','data-dsh-general-update-all':'',onClick:surface.show},
       h('span',{className:'dge-bulk-text'},t.action))),anchor)
     if (!visible) return toolbar
-    const row = (item: Item, job?: Task) => {
+    const row = (item: Item, job?: Task, index?: number) => {
       const source = origin(item,t)
+      const label = displayTitle(item)
       return h('li', {key:item.name, className:'dge-bulk-row', 'data-update-name':item.name, 'data-update-status':job?.status},
-        h('div', null, h('span', {className:'dge-bulk-label',title:item.name}, displayTitle(item)),
+        h('div', null,
+          index === undefined ? h('span', {className:'dge-bulk-label',title:item.name},label)
+            : h('div',{className:'dge-bulk-select',title:item.name},h(Checkbox,{label,
+              checked:checked.has(index),disabled:pending || tracking,onChange:next => client.select(index,next)})),
           h('span',{className:'dge-bulk-meta',title:t.source + ': ' + source}, h('span',{'data-old':''},item.from),
             h(Right,{size:12,'aria-hidden':true}), h('span',null,item.to))),
         job ? h('span',{title:job.oldVersionRestored ? t.restoredOld : undefined},h(Tag,{tone:tones[job.status]},t[job.status]))
           : h(Tag,{tone:'neutral'},source))
     }
-    const footer = running
-      ? h(Button,{variant:'outline',disabled:stop || pending,onClick:client.stop},stop ? t.stopping : t.stop)
+    const retry = canRetry && h(Button,{variant:'outline',disabled:pending,onClick:client.retry},t.retry)
+    const footer = running || tracking
+      ? h('div',{className:'dge-bulk-actions'},problem && h(Button,{variant:'outline',onClick:surface.hide},t.close),retry,
+        h(Button,{variant:'outline',disabled:!running || stop || pending,onClick:client.stop},stop ? t.stopping : t.stop))
       : done ? h(Button,{variant:'primary',onClick:surface.hide},t.done)
-        : h('div',{className:'dge-bulk-actions'},h(Button,{variant:'outline',disabled:write === 'start',onClick:surface.hide},t.cancel),
-          ready && items.length > 0 && !problem
-            ? h(Button,{variant:'primary',disabled:pending,onClick:client.start},t.update + ' (' + items.length + ')')
-            : (phase === 'error' || view.stale || problem === 'missing' || problem === 'service') &&
-              h(Button,{variant:'primary',disabled:pending,onClick:client.preview},t.retry))
+        : h('div',{className:'dge-bulk-actions'},h(Button,{variant:'outline',onClick:surface.hide},t.cancel),retry,
+          h(Button,{variant:'primary',disabled:!ready || checked.size === 0 || pending || !!problem,onClick:client.start},
+            t.update + (ready && items.length ? ' (' + checked.size + ')' : '')))
     const status = (text: string) => h('p',{className:'dge-bulk-state',role:'status'},text)
     return h(Fragment,null, toolbar,
       h(Modal,{open:true,title:done ? t.result : t.title,closeLabel:t.close,onClose:surface.hide,footer},
         h('div',{'data-dsh-general-bulk-dialog':'', 'aria-busy':phase === 'refreshing' || pending},
-          warning && status(warning),
-          phase === 'refreshing' ? status(t.checkingVersions)
+          warning && status(warning + (http ? ' (HTTP ' + http + ')' : '')),
+          checking && !problem ? status(t.checkingVersions)
             : pending && phase === 'idle' ? status(t.connecting)
             : jobs.length ? h('ul',{className:'dge-bulk-list','aria-live':'polite'},...jobs.map(job => row(job.item,job)))
-            : ready && items.length ? h('ul',{className:'dge-bulk-list'},...items.map(item => row(item)))
-            : ready && !warning ? status(t.available) : null)))
+            : ready && items.length ? h(Fragment,null,
+                h('div',{className:'dge-bulk-select-tools'},
+                  h(Button,{variant:'ghost',size:'sm',disabled:pending || tracking,
+                    onClick:() => client.selectAll(!allChecked)},allChecked ? t.clear : t.selectAll)),
+                h('ul',{className:'dge-bulk-list'},...items.map((item,index) => row(item,undefined,index))))
+            : ready && !problem ? status(t.available) : null)))
   }
   return Overlay
 }

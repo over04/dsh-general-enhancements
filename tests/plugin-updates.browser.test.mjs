@@ -187,22 +187,69 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         const dialog = page.locator('[data-dsh-general-bulk-dialog]')
         await dialog.waitFor()
         if (native) {
-          const confirm = page.getByRole('button',{name:'Update (2)',exact:true})
-          await confirm.waitFor({timeout:9500})
+          const start = count => page.getByRole('button',{name:'Start update ('+count+')',exact:true})
+          const choose = name => dialog.locator('[data-update-name="'+name+'"]').getByRole('checkbox')
+          const selection = () => [choose(updateNames[0]),choose(updateNames[1])]
+          await start(2).waitFor({timeout:9500})
           await shot('confirm')
-          assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'confirmation must precede any update')
+          assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'opening never starts a plugin update')
+          const clear = page.getByRole('button',{name:'Clear selection',exact:true})
+          const all = page.getByRole('button',{name:'Select all',exact:true})
+          await clear.click()
+          await start(0).waitFor()
+          assert.equal(await start(0).isDisabled(),true)
+          for (const box of selection()) assert.equal(await box.isChecked(),false)
+          await all.click()
+          await start(2).waitFor()
+          for (const box of selection()) assert.equal(await box.isChecked(),true)
           await page.getByRole('button',{name:'Cancel',exact:true}).click()
           assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'cancel writes nothing')
           if (mode === modes.at(-1)) {
-            // Reopening after reload must not repeat the check or the
-            // confirmation. It reconnects using the same tab receipt.
+            const cancel = page.getByRole('button',{name:'Cancel',exact:true})
+            // Simulate a same-origin reverse proxy prefix, and its SPA
+            // fallback HTML instead of JSON; no production user is involved.
+            await page.evaluate(() => {
+              const base = document.querySelector('base') ?? document.createElement('base')
+              base.dataset.stockUpdateBase = base.getAttribute('href') ?? ''
+              base.setAttribute('href','/fixture-dsh/')
+              if (!base.isConnected) document.head.prepend(base)
+            })
+            let wrongResponse = true, prefixed = 0
+            const proxy = async request => {
+              prefixed++
+              if (wrongResponse) return request.fulfill({status:200,contentType:'text/html',body:'<p>fixture proxy fallback</p>'})
+              return request.fulfill({response:await request.fetch({url:route.href,maxRedirects:0})})
+            }
+            const prefix = '**/fixture-dsh'+route.pathname
+            await page.route(prefix,proxy)
             await batch.click()
-            await confirm.waitFor({timeout:9500})
+            await dialog.getByText('The update service address is unavailable. Reload DSH. (HTTP 200)',{exact:true}).waitFor()
+            assert.equal(await page.getByRole('button',{name:'Start update',exact:true}).isDisabled(),true)
+            assert.ok(prefixed > 0)
+            assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false)
+            wrongResponse = false
+            await page.getByRole('button',{name:'Retry',exact:true}).click()
+            await start(2).waitFor({timeout:9500})
+            await cancel.click()
+            await page.unroute(prefix,proxy)
+            await page.evaluate(() => {
+              const base = document.querySelector('base[data-stock-update-base]')
+              if (base.dataset.stockUpdateBase) base.setAttribute('href',base.dataset.stockUpdateBase)
+              else base.remove()
+            })
+            // Keep a partial, unconfirmed selection after reload. Only the
+            // chosen package may appear in the running and final receipts.
+            await batch.click()
+            await start(2).waitFor({timeout:9500})
+            await choose(updateNames[1]).uncheck()
+            await start(1).waitFor()
             await page.reload({waitUntil:'domcontentloaded'})
-            await confirm.waitFor({timeout:9500})
+            await start(1).waitFor({timeout:9500})
+            assert.equal(await choose(updateNames[0]).isChecked(),true)
+            assert.equal(await choose(updateNames[1]).isChecked(),false)
             const hold = registry.pause(updateNames[0],'1.1.0')
             try {
-              await confirm.click()
+              await start(1).click()
               let timer
               try {
                 await Promise.race([hold.reached,new Promise((_,reject) => {
@@ -211,26 +258,30 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
               } finally {clearTimeout(timer)}
               await page.reload({waitUntil:'domcontentloaded'})
               await dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="installing"]').waitFor({timeout:9500})
-              assert.equal(await page.getByRole('button',{name:'Update (2)',exact:true}).count(),0,
-                'reopened dialog must not ask for a second start')
+              assert.equal(await dialog.locator('[data-update-name="dge-fixture-rollback"]').count(),0)
+              assert.equal(await start(1).count(),0,'reopened dialog must not ask for a second start')
               await shot('refresh-during-update')
               if (screenshotDir) await page.getByRole('dialog',{name:'Update plugins',exact:true})
                 .screenshot({path:join(screenshotDir,mode+'-retained-dialog.jpg'),type:'jpeg',quality:76,scale:'css',animations:'disabled'})
             } finally {hold.release()}
             const updated = dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="applied"]')
-            const rolledBack = dialog.locator('[data-update-name="dge-fixture-rollback"][data-update-status="restored"]')
             await updated.waitFor({timeout:18_000})
-            await rolledBack.waitFor({timeout:18_000})
             await page.reload({waitUntil:'domcontentloaded'})
             await page.getByRole('dialog',{name:'Update results',exact:true}).waitFor({timeout:9500})
             await updated.waitFor()
-            await rolledBack.waitFor()
-            for (const name of updateNames) {
-              assert.equal(registry.counts.get(name+'@1.1.0'),1,'one native target fetch per confirmed update')
-            }
+            assert.equal(registry.counts.get(updateNames[0]+'@1.1.0'),1,'reconnecting must not apply the same update twice')
+            assert.equal(registry.counts.get(updateNames[1]+'@1.1.0'),undefined,'unchecked package was not fetched')
             const profile = join(home,'profiles/web/node_modules')
             const installed = async name => JSON.parse(await readFile(join(profile,name,'package.json'),'utf8')).version
             assert.equal(await installed(updateNames[0]),'1.1.0')
+            assert.equal(await installed(updateNames[1]),'1.0.0')
+            await page.getByRole('button',{name:'Done',exact:true}).click()
+            await batch.click()
+            await start(1).waitFor({timeout:9500})
+            assert.equal(await choose(updateNames[1]).isChecked(),true)
+            await start(1).click()
+            await dialog.locator('[data-update-name="dge-fixture-rollback"][data-update-status="restored"]').waitFor({timeout:18_000})
+            assert.equal(registry.counts.get(updateNames[1]+'@1.1.0'),1)
             assert.equal(await installed(updateNames[1]),'1.0.0')
             await shot('result')
           }

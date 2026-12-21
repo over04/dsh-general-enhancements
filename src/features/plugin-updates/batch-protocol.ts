@@ -5,6 +5,7 @@ import type {State, Status} from './queue.js'
 export const bulkPath = '/api/dsh-general-enhancements/plugin-updates'
 export const tabHeader = 'x-dsh-general-bulk-tab'
 export const tabKey = 'dsh-general-enhancements.bulk-tab'
+export const draftKey = 'dsh-general-enhancements.bulk-draft'
 export const dialogKey = 'dsh-general-enhancements.bulk-dialog'
 export const phases = ['idle','refreshing','ready','running','done','error'] as const
 const messages = ['refresh','busy','stopped','changed','attention'] as const
@@ -19,7 +20,15 @@ export interface View {
   phase: State['phase']; ticket?: string; items: Item[]; jobs: Task[]; stale: boolean; stop: boolean
   unread: boolean; message?: State['message']
 }
-export type Action = {action:'preview'} | {action:'start' | 'stop'; ticket:string}
+export type Action = {action:'preview'} | {action:'stop'; ticket:string}
+  | {action:'start'; ticket:string; selected:number[]}
+const maxSelection = 2048
+export const maxActionBytes = 16_384
+export function validSelection(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length <= maxSelection &&
+    value.every((index,i) => Number.isSafeInteger(index) && index >= 0 && index < maxSelection &&
+      (i === 0 || value[i-1] < index))
+}
 export const cleanView = (): View => ({phase:'idle',items:[],jobs:[],stale:false,stop:false,unread:false})
 export function validTab(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -32,8 +41,10 @@ export function decodeAction(raw: unknown): Action | undefined {
   if (!value) return
   const length = Object.keys(value).length
   if (value.action === 'preview' && length === 1) return {action:'preview'}
-  if ((value.action === 'start' || value.action === 'stop') && validTicket(value.ticket) && length === 2)
-    return {action:value.action,ticket:value.ticket}
+  if (!validTicket(value.ticket)) return
+  if (value.action === 'stop' && length === 2) return {action:'stop',ticket:value.ticket}
+  if (value.action === 'start' && length === 3 && validSelection(value.selected) && value.selected.length)
+    return {action:'start',ticket:value.ticket,selected:value.selected}
 }
 function itemOf(item: Candidate): Item {
   const address = item.kind === 'git' ? item.index : item.registry
@@ -44,9 +55,9 @@ function itemOf(item: Candidate): Item {
 export function viewOf(state: State, ticket: string | undefined): View {
   const p = state.plan
   return {phase:state.phase,ticket,stale:!!state.stale,stop:!!state.stop,message:state.message,
-    items:p?.rows.flatMap(row => row.candidate ? [itemOf(row.candidate)] : []) ?? [],
+    items:p?.rows.flatMap(row => row.candidate ? [itemOf(row.candidate)] : []).slice(0,maxSelection) ?? [],
     jobs:state.jobs.map(job => ({item:itemOf(job.item),status:job.status,oldVersionRestored:job.oldVersionRestored})),
-    unread:!!(p && (p.market === 'failed' || p.sources.some(source => source.failed) ||
+    unread:!!(p && (p.rows.filter(row => row.candidate).length > maxSelection || p.market === 'failed' || p.sources.some(source => source.failed) ||
       p.rows.some(row => row.reason === 'unread' || row.reason === 'conflict')))}
 }
 function match<K extends string>(choices: readonly K[], value: unknown): K | undefined {

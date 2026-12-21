@@ -1,7 +1,7 @@
 /** Owner-only bulk updates, kept in the DSH Host across browser reloads. */
 import {randomUUID} from 'node:crypto'
 import type {Disposer, EffectScope, HostConnection} from '../../shared/host.js'
-import {bulkPath, cleanView, decodeAction, tabHeader, validTab, viewOf} from './batch-protocol.js'
+import {bulkPath, cleanView, decodeAction, maxActionBytes, tabHeader, validTab, viewOf} from './batch-protocol.js'
 import {Queue} from './queue.js'
 import {bindManager, bindMarket, readStep, type Manager, type Market} from './service.js'
 
@@ -74,11 +74,11 @@ export function makeRuns(manager: Manager, now = Date.now) {
     if (request.method !== 'POST') return json(null,405)
     if (!browserPost(request)) return json(null,403)
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return json(null,415)
-    if (Number(request.headers.get('content-length') ?? '0') > 512) return json(null,413)
+    if (Number(request.headers.get('content-length') ?? '0') > maxActionBytes) return json(null,413)
     let raw: unknown
     try {
       const body = await request.text()
-      if (Buffer.byteLength(body) > 512) return json(null,413)
+      if (Buffer.byteLength(body) > maxActionBytes) return json(null,413)
       raw = JSON.parse(body)
     } catch { return json(null,400) }
     if (!alive || request.signal.aborted) return json(null,503)
@@ -112,8 +112,8 @@ export function makeRuns(manager: Manager, now = Date.now) {
       run.queue.stop()
       return snapshot(run)
     }
-    // The browser only presents an opaque preview ticket. No write route
-    // accepts a package, registry, Git spec, build approvals, or version.
+    // Selection is by index in this tab's ticket-bound snapshot, never
+    // a package, registry, Git spec, build approval, or version from the browser.
     if (run.started === action.ticket) return snapshot(run)
     const s = run.queue.get()
     if (s.phase !== 'ready' || s.stale || !s.plan || !s.plan.rows.some(row => row.candidate)) {
@@ -123,8 +123,10 @@ export function makeRuns(manager: Manager, now = Date.now) {
       run.queue.invalidate()
       return json(viewOf(run.queue.get(),run.ticket),409)
     }
+    const candidates = s.plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
+    if (action.selected.some(index => index >= candidates.length)) return json(null,400)
     run.started = action.ticket
-    void run.queue.start(s.plan)
+    void run.queue.start(s.plan,action.selected)
     return snapshot(run)
   }
   return {

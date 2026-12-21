@@ -10,10 +10,11 @@ const {outputFiles} = await build({
     "export * from './src/features/plugin-updates/plan.ts'",
     "export * from './src/features/plugin-updates/queue.ts'",
     "export * from './src/features/plugin-updates/host.ts'",
+    "export * from './src/features/plugin-updates/browser.ts'",
     "export * from './src/features/plugin-updates/batch-protocol.ts'",
   ].join('\n')},
 })
-const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkPath, tabHeader} = await import(
+const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkEndpoint, bulkPath, tabHeader} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 const managed = (name, version = '1.0.0', extra = {}) => ({
   name, version, installed:true, enabled:true, official:false, update:'registry', source:'^' + version, ...extra,
@@ -271,17 +272,17 @@ test('Host keeps a single confirmed batch through an unrelated browser request; 
     assert.equal('spec' in preview.items[0],false)
     assert.equal('registry' in preview.items[0],false)
     assert.deepEqual(calls,[])
-    await hostCall(runs,{action:'start',ticket:preview.ticket})
+    await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0,1]})
     await pending
     assert.equal((await hostCall(runs)).view.ticket,preview.ticket)
     assert.equal((await hostCall(runs)).view.phase,'running')
     assert.equal((await hostCall(runs,undefined,otherPane)).view.phase,'idle')
-    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.phase,'running')
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0,1]})).view.phase,'running')
     assert.equal(calls.length,1)
     release()
     const done = await hostPhase(runs,'done')
     assert.deepEqual(done.jobs.map(job => job.status),['applied','applied'])
-    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.phase,'done')
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0,1]})).view.phase,'done')
     assert.deepEqual(calls.map(call => call.name),['one','two'])
     for (const call of calls) assert.equal('approvedBuilds' in call.options,false)
   } finally { release(); runs.dispose() }
@@ -297,11 +298,41 @@ test('write route rejects cross-site requests, arbitrary targets, mismatched tic
     assert.equal((await hostCall(runs)).view.phase,'idle')
     await hostCall(runs,{action:'preview'})
     const preview = await hostPhase(runs,'ready')
-    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,approvedBuilds:['arbitrary']})).status,400)
-    assert.equal((await hostCall(runs,{action:'start',ticket:'ffffffff-ffff-ffff-ffff-ffffffffffff'})).status,409)
-    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket},otherPane)).status,409)
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0],approvedBuilds:['arbitrary']})).status,400)
+    assert.equal((await hostCall(runs,{action:'start',ticket:'ffffffff-ffff-ffff-ffff-ffffffffffff',selected:[0]})).status,409)
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0]},otherPane)).status,409)
     offset = 16*60_000
-    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket})).view.stale,true)
+    assert.equal((await hostCall(runs,{action:'start',ticket:preview.ticket,selected:[0]})).view.stale,true)
     assert.deepEqual(calls,[])
   } finally { runs.dispose() }
+})
+
+test('only indices from the current preview can be confirmed, and duplicate writes do not add jobs', async () => {
+  const {manager,calls,state} = nativeManager([managed('one'),managed('two'),managed('three')])
+  const runs = makeRuns(manager)
+  try {
+    await hostCall(runs,{action:'preview'})
+    const {ticket,items} = await hostPhase(runs,'ready')
+    assert.deepEqual(items.map(item => item.name),['one','two','three'])
+    for (const selected of [undefined,[],[-1],[0,0],[2,0],[3],[0.5],['two']]) {
+      assert.equal((await hostCall(runs,{action:'start',ticket,selected})).status,400)
+      assert.deepEqual(calls,[])
+    }
+    const payload = {action:'start',ticket,selected:[1]}
+    assert.equal((await hostCall(runs,payload)).status,200)
+    const result = await hostPhase(runs,'done')
+    assert.deepEqual(result.jobs.map(job => [job.item.name,job.status]),[['two','applied']])
+    assert.equal(state.get('one').version,'1.0.0')
+    assert.equal(state.get('two').version,'1.1.0')
+    assert.equal(state.get('three').version,'1.0.0')
+    assert.equal((await hostCall(runs,{...payload,selected:[0,2]})).view.phase,'done')
+    assert.deepEqual(calls.map(call => call.name),['two'])
+  } finally { runs.dispose() }
+})
+
+test('the update URL honours the DSH page base and never targets another origin', () => {
+  const origin = 'https://dsh.example.test'
+  assert.equal(bulkEndpoint(origin+'/',origin).href,origin+bulkPath)
+  assert.equal(bulkEndpoint(origin+'/tools/dsh/',origin).href,origin+'/tools/dsh'+bulkPath)
+  assert.throws(() => bulkEndpoint('https://elsewhere.example.test/',origin))
 })

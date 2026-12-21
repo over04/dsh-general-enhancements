@@ -1,4 +1,5 @@
-import {bulkPath, cleanView, decodeView, tabHeader, tabKey, validTab, type Action, type View} from './batch-protocol.js'
+import {bulkPath, cleanView, decodeView, draftKey, tabHeader, tabKey, validSelection, validTab,
+  type Action, type View} from './batch-protocol.js'
 
 export function getStored(key: string): string | null {
   try { return sessionStorage.getItem(key) } catch { return null }
@@ -14,16 +15,33 @@ function tabId(): string {
   setStored(tabKey,id)
   return id
 }
+export function bulkEndpoint(base: string, origin: string): URL {
+  // Match the host page's <base>, as the native client does. Never send a
+  // preview ticket or body to another origin.
+  const url = new URL(bulkPath.slice(1),base)
+  if (url.origin !== origin) throw Error('invalid update service origin')
+  return url
+}
+function selection(view: View): readonly number[] {
+  if (view.phase !== 'ready' || !view.ticket) return []
+  try {
+    const saved = JSON.parse(getStored(draftKey) ?? 'null') as {ticket?: unknown; selected?: unknown} | null
+    if (saved?.ticket === view.ticket && validSelection(saved.selected) &&
+        saved.selected.every(index => index < view.items.length)) return saved.selected
+  } catch { /* malformed storage does not make the module unusable */ }
+  return view.items.map((_,index) => index)
+}
+type Problem = 'connection' | 'timeout' | 'route' | 'service' | 'access' | 'missing'
 export interface ClientState {
-  view: View; pending: boolean; write?: Action['action']; problem?: 'connection' | 'service' | 'missing'
+  view: View; selected: readonly number[]; pending: boolean; write?: Action['action']; problem?: Problem
+  status?: number; tracking: boolean
 }
 type Listener = () => void
 export class BulkClient {
   private readonly id = tabId()
-  private state: ClientState = { view:cleanView(),pending:false }
+  private state: ClientState = {view:cleanView(),selected:[],pending:false,tracking:false}
   private listeners = new Set<Listener>()
   private active?: AbortController
-  private writing = false
   private visible = false
   private recovering = false
   private disposed = false
@@ -48,10 +66,32 @@ export class BulkClient {
     if (!visible) window.clearTimeout(this.timer)
     else if (!recovering) this.schedule()
   }
-  preview = () => { this.recovering = false; void this.request({action:'preview'}) }
+  preview = () => {
+    if (this.state.tracking || this.state.view.phase === 'running') return
+    this.recovering = false
+    void this.request({action:'preview'})
+  }
+  retry = () => {
+    if (this.state.tracking || this.state.view.phase === 'running') void this.request()
+    else this.preview()
+  }
+  private changeSelection(selected: number[]) {
+    const {pending,view,tracking} = this.state
+    if (pending || tracking || view.phase !== 'ready' || view.stale || !view.ticket) return
+    setStored(draftKey,JSON.stringify({ticket:view.ticket,selected}))
+    this.patch({selected})
+  }
+  select = (index: number, checked: boolean) => {
+    const {selected,view} = this.state
+    if (!Number.isInteger(index) || index < 0 || index >= view.items.length) return
+    this.changeSelection(checked ? [...new Set([...selected,index])].sort((a,b) => a-b) : selected.filter(i => i !== index))
+  }
+  selectAll = (checked: boolean) => this.changeSelection(checked ? this.state.view.items.map((_,index) => index) : [])
   start = () => {
-    const view = this.state.view
-    if (view.phase === 'ready' && view.ticket && !view.stale) void this.request({action:'start',ticket:view.ticket})
+    const {view,selected,problem,tracking,pending} = this.state
+    if (view.phase === 'ready' && view.ticket && !view.stale && !problem && !tracking && !pending && selected.length) {
+      void this.request({action:'start',ticket:view.ticket,selected:[...selected]})
+    }
   }
   stop = () => {
     const view = this.state.view
@@ -66,47 +106,63 @@ export class BulkClient {
   private schedule() {
     window.clearTimeout(this.timer)
     if (this.disposed || !this.visible) return
-    const {problem, view} = this.state
-    if (problem === 'connection' || view.phase === 'running' || view.phase === 'refreshing') {
-      this.timer = window.setTimeout(() => { void this.request() },document.hidden ? 1800 : 600)
+    const {problem,view,tracking} = this.state
+    // Before confirmation, let the user retry explicitly rather than polling a
+    // wrong address forever. After confirming, only query the receipt.
+    if (problem === 'access' || problem === 'route' || problem === 'service') return
+    const busy = view.phase === 'running' || (view.phase === 'refreshing' && !problem)
+    if (tracking || busy || this.recovering && (problem === 'timeout' || problem === 'connection')) {
+      this.timer = window.setTimeout(() => { void this.request() },problem || document.hidden ? 2200 : 600)
     }
   }
   private async request(action?: Action): Promise<void> {
-    if (this.disposed || this.writing || (!action && this.active)) return
+    if (this.disposed || this.state.write || (!action && this.active)) return
     window.clearTimeout(this.timer)
     if (action) {
-      this.writing = true
       this.active?.abort()
-      this.patch({pending:true,write:action.action,problem:undefined})
-    }
+      this.patch({pending:true,write:action.action,problem:undefined,status:undefined,
+        ...(action.action === 'start' ? {tracking:true} : {}),
+        ...(action.action === 'preview' ? {view:cleanView(),selected:[]} : {})})
+    } else if (this.state.problem) this.patch({pending:true})
     const control = this.active = new AbortController()
     const timeout = window.setTimeout(() => control.abort(),7000)
+    let stage: 'route' | 'network' | 'response' = 'route'
     try {
+      const endpoint = bulkEndpoint(document.baseURI,location.origin)
       const headers: Record<string,string> = {[tabHeader]:this.id}
       if (action) headers['content-type'] = 'application/json'
-      const response = await fetch(bulkPath,{
-        method:action ? 'POST' : 'GET', cache:'no-store', credentials:'same-origin', headers,
+      stage = 'network'
+      const response = await fetch(endpoint,{
+        method:action ? 'POST' : 'GET', cache:'no-store', credentials:'same-origin', headers, redirect:'manual',
         signal:control.signal, ...(action ? {body:JSON.stringify(action)} : {}),
       })
       if (this.active !== control || this.disposed) return
-      if (response.status === 401 || response.status === 403 || response.status === 404) {
-        this.patch({problem:'service'})
-        return
+      stage = 'response'
+      const http = response.status
+      if (http === 401 || http === 403) { this.patch({problem:'access',status:http}); return }
+      if (http === 404 || http === 405 || response.type === 'opaqueredirect') {
+        this.patch({problem:'route',status:http || undefined}); return
       }
-      if (!response.ok && response.status !== 409) throw Error('bulk status unavailable')
+      if (!response.ok && http !== 409) { this.patch({problem:'service',status:http}); return }
+      if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+        this.patch({problem:'route',status:http}); return
+      }
       const view = decodeView(await response.json())
       if (this.active !== control || this.disposed) return
-      this.patch({view,problem:view.phase === 'idle' && (this.recovering || action?.action === 'start') ? 'missing' : undefined})
+      const missing = view.phase === 'idle' && (this.recovering || this.state.tracking)
+      this.patch({view, selected:selection(view), tracking:view.phase === 'running',
+        problem:missing ? 'missing' : undefined, status:undefined})
       this.recovering = false
     } catch {
-      // A lost response cannot prove the Host did not start. Do not
-      // replay any write. Read the same tab's receipt instead.
-      if (this.active === control) this.patch({problem:'connection'})
+      if (this.active === control) {
+        const problem = control.signal.aborted ? 'timeout' : stage === 'route' ? 'route'
+          : stage === 'response' ? 'service' : 'connection'
+        this.patch({problem,status:undefined})
+      }
     } finally {
       window.clearTimeout(timeout)
       if (this.active === control) {
         this.active = undefined
-        this.writing = false
         this.patch({pending:false,write:undefined})
         this.schedule()
       }
