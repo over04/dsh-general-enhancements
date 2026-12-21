@@ -1,4 +1,4 @@
-import {activeConversations, callSelector, chatKey, chatSelector, disclosureSelector, inTranscript, visible} from '../../web/conversation.js'
+import {activeConversations, callSelector, chatKey, chatSelector, disclosureSelector, inTranscript} from '../../web/conversation.js'
 
 interface InterruptRow {call: string; batch: string; pending: boolean}
 interface Session {
@@ -12,10 +12,8 @@ interface Session {
 }
 function interruptRows(value: unknown): InterruptRow[] | undefined {
   if (!Array.isArray(value)) return
-  const rows = value.filter((row: unknown): row is InterruptRow => typeof row === 'object' && row !== null &&
-    'call' in row && typeof row.call === 'string' && 'batch' in row && typeof row.batch === 'string' &&
-    'pending' in row && typeof row.pending === 'boolean')
-  return rows.length === value.length ? rows : undefined
+  return value.every(row => typeof row?.call === 'string' && typeof row.batch === 'string' &&
+    typeof row.pending === 'boolean') ? value : undefined
 }
 
 export function mountInterruptControls() {
@@ -58,19 +56,6 @@ export function mountInterruptControls() {
   const zh = () => (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh')
   let frame: number | undefined
   let dead = false
-
-  function conversations() {
-    const chats = activeConversations()
-    if (!chats.size && !document.hidden) {
-      // During the initial/return transition, the visible conversation already
-      // has a session ID, even when its composer and transcript are still hidden.
-      for (const chat of document.querySelectorAll(chatSelector)) {
-        const id = chat.getAttribute(chatKey)
-        if (id && !chats.has(id) && visible(chat)) chats.set(id, chat)
-      }
-    }
-    return chats
-  }
 
   function toolHeadings(chat: Element, running: Set<string>) {
     const headings = new Map<string, Element>()
@@ -197,7 +182,7 @@ export function mountInterruptControls() {
   function render() {
     frame = undefined
     if (dead || document.hidden) return
-    const chats = conversations()
+    const chats = activeConversations(true)
     for (const [id, state] of sessions) if (!chats.has(id)) {
       state.active = false
       clearPoll(state)

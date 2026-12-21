@@ -28,7 +28,6 @@ const pinned = id => 'git+https://example.test/source.git#' + id.repeat(40)
 const git = (name, installedVersion, versions) => ({name, installation:{installedVersion}, versions})
 const gitVersion = (version, spec, overrides = {}) => ({version, install:{spec},
   update:true, compatibility:{compatible:true}, ...overrides})
-const ok = value => ({ok:true, value})
 const app = (application, extra = {}) => ({application, changed:application === 'applied', ...extra})
 const changes = (state, name, version) => state.set(name, {...state.get(name), version})
 function harness(initial, updater = async (state, name, from, to) => {
@@ -38,48 +37,40 @@ function harness(initial, updater = async (state, name, from, to) => {
   const state = new Map(initial.map(item => [item.name,item]))
   const calls = []
   const manager = bindManager({
-    listBundles: async () => ok([...state.values()]),
-    listVersions: async name => ok(listed(state.get(name).version, [version('1.1.0')])),
+    listBundles: async () => [...state.values()],
+    listVersions: async name => listed(state.get(name).version, [version('1.1.0')]),
     updateBundle: async (name, to, options) => {
       const from = state.get(name).version
       calls.push({name, to, options})
-      return ok(await updater(state, name, from, to))
+      return updater(state, name, from, to)
     },
   })
   let requests = 0
   const queue = new Queue(manager, guard, () => 'request-' + ++requests)
   return {state, calls, queue}
 }
-function market(read) { return bindMarket({listIndexes: async () => ok([{url:configured}]), search: read}) }
-function page(entries, fetchedAt = 200, nextOffset = null) { return ok({entries, fetchedAt, nextOffset}) }
+const targets = queue => queue.get().plan.rows.flatMap(row => row.candidate ?? [])
+function market(read) { return bindMarket({listIndexes: async () => [{url:configured}], search: read}) }
+function page(entries, fetchedAt = 200, nextOffset = null) { return {entries, fetchedAt, nextOffset} }
 
-test('negotiates and remembers the two published listBundles wire signatures', async () => {
-  for (const needsOptions of [false,true]) {
-    const seen = []
-    const manager = bindManager({
-      listBundles: async (...args) => {
-        seen.push(args)
-        return args.length === Number(needsOptions) ? ok([managed('plugin')]) : {ok:false}
-      },
-      listVersions: () => assert.fail('no version lookup'),
-      updateBundle: () => assert.fail('no write'),
-    })
-    for (let attempt = 0; attempt < 2; attempt++) assert.equal((await manager.bundles())[0].name,'plugin')
-    assert.deepEqual(seen,needsOptions ? [[],[{}],[{}]] : [[],[]])
-  }
+test('a failed Host inventory read is not retried with a different signature', async () => {
+  let calls = 0
+  const manager = bindManager({listBundles() { calls++; throw Error('inventory unavailable') }})
+  await assert.rejects(manager.bundles(),/inventory unavailable/)
+  assert.equal(calls,1)
 })
 
 test('fresh index bypasses host cache; subsequent pages use same snapshot; npm and Git retain installed release channel', async () => {
   const queries = []
   const plan = await makePlan(bindManager({
-    listBundles: async () => ok([
+    listBundles: async () => [
       managed('npm-stable'), managed('npm-dev','1.0.0-dev.9'), managed('git-dev','1.0.0-dev.9',{update:'git',source:pinned('a')}),
       managed('dsh-general-enhancements'), managed('provided',undefined,{official:true}),
-    ]),
-    listVersions: async name => ok(name === 'npm-stable' ? listed('1.0.0', [
+    ],
+    listVersions: async name => name === 'npm-stable' ? listed('1.0.0', [
       version('2.0.0-rc.3'), version('1.8.0',{bundle:false}), version('1.7.0',{deprecated:'deprecated'}),
       version('1.6.0',{incompatible:{}}), version('1.5.0'),
-    ]) : listed('1.0.0-dev.9', [version('1.1.0'),version('1.0.0-dev.10')])),
+    ]) : listed('1.0.0-dev.9', [version('1.1.0'),version('1.0.0-dev.10')]),
     updateBundle: () => assert.fail('refresh never updates'),
   }), market(async (url, query) => {
     assert.equal(url, configured)
@@ -106,8 +97,8 @@ test('fresh index bypasses host cache; subsequent pages use same snapshot; npm a
 
 test('broken or inconsistent index pages do not offer stale Git targets; npm works without index service', async () => {
   const manager = bindManager({
-    listBundles: async () => ok([managed('registry'),managed('git',undefined,{update:'git'})]),
-    listVersions: async () => ok(listed('1.0.0',[version('1.2.0')])),
+    listBundles: async () => [managed('registry'),managed('git',undefined,{update:'git'})],
+    listVersions: async () => listed('1.0.0',[version('1.2.0')]),
     updateBundle: () => assert.fail('no updates'),
   })
   const plan = await makePlan(manager,market(async (_,query) => query.offset === 0 ?
@@ -123,12 +114,12 @@ test('broken or inconsistent index pages do not offer stale Git targets; npm wor
 
 test('when configured indexes disagree on same version, no Git write option is offered', async () => {
   const manager = bindManager({
-    listBundles: async () => ok([managed('git',undefined,{update:'git',source:pinned('a')})]),
+    listBundles: async () => [managed('git',undefined,{update:'git',source:pinned('a')})],
     listVersions: () => assert.fail('Git does not use npm'),
     updateBundle: () => assert.fail('no updates'),
   })
   const plan = await makePlan(manager,bindMarket({
-    listIndexes: async () => ok([{url:configured},{url:configured+'-other'}]),
+    listIndexes: async () => [{url:configured},{url:configured+'-other'}],
     search: async url => page([git('git','1.0.0',[gitVersion('1.1.0',pinned(url === configured ? 'b' : 'c'))])]),
   }))
   assert.equal(plan.rows[0].reason,'conflict')
@@ -144,10 +135,10 @@ test('serializes native updates, skips changed packages, and does not approve pa
     return {from,to,step:'install',result:app(name === 'last' ? 'restart-required' : 'applied')}
   })
   await queue.refresh()
-  const {plan} = queue.get()
-  const task = queue.start(plan)
+  const candidates = targets(queue)
+  const task = queue.start(candidates)
   await arrived
-  await queue.start(plan)
+  await queue.start(candidates)
   queue.progress('unrelated','restoring')
   assert.equal(queue.get().jobs[0].status,'starting')
   queue.progress('request-1','installing')
@@ -166,7 +157,7 @@ test('confirmed rollback continues; rollback failure pauses and does not send ne
     if (name === 'broken') state.delete(name)
     return {from,to,step:'install',result:app('failed'),restore:app(name === 'broken' ? 'failed' : 'applied')}
   })
-  await queue.refresh(); await queue.start(queue.get().plan)
+  await queue.refresh(); await queue.start(targets(queue))
   assert.deepEqual(queue.get().jobs.map(job => job.status), ['restored','restore-failed','not-run'])
   assert.deepEqual(calls.map(call => call.name), ['restored','broken'])
 })
@@ -174,7 +165,7 @@ test('confirmed rollback continues; rollback failure pauses and does not send ne
 test('script approval after restored version pauses even if other packages are queued', async () => {
   const {queue,calls} = harness(['approval','never'].map(name => managed(name)), async (_,name,from,to) =>
     ({from,to,step:'install',result:app('failed',{pendingBuilds:[name]}),restore:app('applied')}))
-  await queue.refresh(); await queue.start(queue.get().plan)
+  await queue.refresh(); await queue.start(targets(queue))
   assert.equal(queue.get().jobs[0].status,'approval')
   assert.equal(queue.get().jobs[0].oldVersionRestored,true)
   assert.equal(calls.length,1)
@@ -182,7 +173,7 @@ test('script approval after restored version pauses even if other packages are q
 
 test('a dropped Remote result is not retried and the queue stops without claiming rollback', async () => {
   const {queue,calls} = harness(['first','never'].map(name => managed(name)), async () => {throw Error('transport reset')})
-  await queue.refresh(); await queue.start(queue.get().plan)
+  await queue.refresh(); await queue.start(targets(queue))
   assert.deepEqual(queue.get().jobs.map(job => job.status), ['unknown','not-run'])
   assert.equal(calls.length,1)
 })
@@ -199,7 +190,7 @@ test('explicit stop leaves outstanding update alone and avoids starting another'
     return {from,to,step:'install',result:app('applied')}
   })
   await queue.refresh()
-  const task = queue.start(queue.get().plan)
+  const task = queue.start(targets(queue))
   await entered
   queue.stop()
   done()
@@ -212,21 +203,20 @@ test('a changed source invalidates confirmation; a held cross-tab lock never sta
   const stale = harness([managed('plugin')])
   await stale.queue.refresh()
   stale.queue.setMarket(market(async () => page([])))
-  await stale.queue.start(stale.queue.get().plan)
+  await stale.queue.start(targets(stale.queue))
   assert.equal(stale.calls.length,0)
   const held = harness([managed('plugin')],undefined,async () => false)
-  await held.queue.refresh(); await held.queue.start(held.queue.get().plan)
+  await held.queue.refresh(); await held.queue.start(targets(held.queue))
   assert.equal(held.calls.length,0)
   assert.equal(held.queue.get().message,'busy')
 })
 
 const pane = '1'.repeat(32), otherPane = '2'.repeat(32)
 const endpoint = 'http://localhost:49001' + bulkPath
-async function hostCall(runs, body, tab = pane, extraHeaders = {}) {
+async function hostCall(runs, body, tab = pane) {
   const response = await runs.fetch(new Request(endpoint,{
     method:'POST',
-    headers:{host:'localhost:49001',origin:'http://localhost:49001',
-      'sec-fetch-site':'same-origin','content-type':'application/json',...extraHeaders},
+    headers:{'content-type':'application/json'},
     body:JSON.stringify({tab,...(body ?? {action:'status'})}),
   }))
   return {status:response.status,view:await response.json()}
@@ -252,7 +242,7 @@ function nativeManager(initial, apply) {
       changes(state,name,to)
       return {from,to,step:'install',result:app('applied')}
     },
-  },'host')}
+  })}
 }
 
 test('Host keeps a single confirmed batch through an unrelated browser request; reload never repeats a write', async () => {
@@ -289,12 +279,21 @@ test('Host keeps a single confirmed batch through an unrelated browser request; 
   } finally { release(); runs.dispose() }
 })
 
-test('write route rejects cross-site requests, arbitrary targets, mismatched tickets and stale previews', async () => {
+test('Desktop can preview and read status after Connection strips the origin headers',async () => {
+  const {manager,calls} = nativeManager([managed('one')])
+  const runs = makeRuns(manager)
+  try {
+    assert.equal((await hostCall(runs,{action:'preview'})).status,200)
+    assert.equal((await hostPhase(runs,'ready')).items.length,1)
+    assert.deepEqual(calls,[])
+  } finally { runs.dispose() }
+})
+
+test('write route rejects arbitrary targets, mismatched tickets and stale previews', async () => {
   const {manager,calls} = nativeManager([managed('one')])
   let offset = 0
   const runs = makeRuns(manager,() => Date.now()+offset)
   try {
-    assert.equal((await hostCall(runs,{action:'preview'},pane,{'sec-fetch-site':'cross-site',origin:'https://example.test'})).status,403)
     assert.equal((await hostCall(runs,{action:'preview',name:'forged'})).status,400)
     assert.equal((await hostCall(runs)).view.phase,'idle')
     await hostCall(runs,{action:'preview'})
@@ -423,8 +422,7 @@ test('reports the exact non-mutating HTTP 400 reasons for a broken or mismatched
     assert.equal(missing.status,400)
     assert.equal(decodeBadRequest(missing.view),'tab')
     const broken = await runs.fetch(new Request(endpoint,{method:'POST',body:'not JSON',
-      headers:{host:'localhost:49001',origin:'http://localhost:49001',
-        'sec-fetch-site':'same-origin','content-type':'application/json'}}))
+      headers:{'content-type':'application/json'}}))
     assert.equal(broken.status,400)
     assert.equal(decodeBadRequest(await broken.json()),'body')
     await hostCall(runs,{action:'preview'})
@@ -507,7 +505,7 @@ test('a failing source retains its old result for display only, independent cand
   const calls=[]
   let fail=false
   const market=bindMarket({
-    listIndexes:async()=>ok([{url:'https://a.test'},{url:'https://b.test'}]),
+    listIndexes:async()=>[{url:'https://a.test'},{url:'https://b.test'}],
     search:async (url,query)=>{
       const name=new URL(url).hostname[0]
       calls.push([name,query.refresh])

@@ -67,8 +67,7 @@ function readMetrics(raw: unknown): {samples: BrowserWireSample[]; tokens?: Toke
   if (attempt === undefined) return {samples}
   const tools: ToolTokens[] = []
   if (Array.isArray(value.tools)) for (const item of value.tools) {
-    if (isRecord(item) && typeof item.call === 'string' && typeof item.count === 'number' &&
-        Number.isSafeInteger(item.count) && item.count > 0) tools.push({call: item.call, count: item.count})
+    if (isRecord(item) && typeof item.call === 'string' && count(item.count) && item.count > 0) tools.push({call: item.call, count: item.count})
   }
   return {samples, tokens: {attempt, reasoning: value.reasoning, text: value.text, tools,
     finished: value.finished === true, profile: typeof value.profile === 'string' ? value.profile : undefined}}
@@ -214,16 +213,14 @@ export function mountModelMetrics(sessions: DshToolSessions) {
   }
 
   function settleStep(record: SessionRecord, turn: number | undefined, step: number | undefined) {
-    if (typeof turn !== 'number' || typeof step !== 'number' || !Number.isSafeInteger(turn) || !Number.isSafeInteger(step)) return
+    if (turn === undefined || step === undefined) return
     const key = stepKey(turn, step)
-    const existing = record.meters.get(key)
     // Short responses can settle before the live step opened a poll.
     // A settlement observed on this page is not an old history replay.
-    const meter = existing ?? follow(record, turn, step)
+    const meter = record.meters.get(key) ?? follow(record, turn, step)
     if (!meter.controller && !meter.wire && !meter.finalProbe) {
       meter.finalProbe = true
-      meter.allow = true
-      follow(record, turn, step)
+      startPolling(record, meter)
     }
     meter.nativeEnded ??= performance.now()
     meter.allow = false
@@ -245,10 +242,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
     if (change.kind !== 'append' || document.hidden) return
     let changed = false
     for (const { event } of change.entries) {
-      const { turn, step } = event.data ?? {}
-      if (event.type === 'step/start' && typeof turn === 'number' && typeof step === 'number') follow(record, turn, step)
-      if (event.type === 'assistant/message') settleStep(record, turn, step)
-      if (event.type === 'tool/call' && rememberTool(record, event.data)) changed = true
+      const {turn,step} = event.data
       if (event.type === 'turn/end') {
         for (const meter of record.meters.values()) if (meter.turn === turn) {
           meter.nativeEnded ??= performance.now()
@@ -256,15 +250,20 @@ export function mountModelMetrics(sessions: DshToolSessions) {
           meter.stopped = /^(aborted|interrupted)$/.test(event.data.reason?.kind ?? '')
         }
         changed = true
+        continue
       }
-      if (event.type === 'step/end' && typeof turn === 'number' && typeof step === 'number') {
+      if (turn === undefined || step === undefined) continue
+      if (event.type === 'step/start') follow(record, turn, step)
+      if (event.type === 'assistant/message') settleStep(record, turn, step)
+      if (event.type === 'tool/call' && rememberTool(record, event.data)) changed = true
+      if (event.type === 'step/end') {
         const meter = record.meters.get(stepKey(turn, step))
         if (meter) {
           meter.nativeEnded ??= performance.now()
           meter.allow = false
         }
       }
-      if (event.type === 'llm/retry' && typeof turn === 'number' && typeof step === 'number') {
+      if (event.type === 'llm/retry') {
         const meter = record.meters.get(stepKey(turn, step))
         if (meter) {
           meter.retryOf = meter.attempt ?? meter.output?.attempt ?? meter.wire?.attempt
@@ -281,7 +280,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         follow(record, turn, step)
         changed = true
       }
-      if (event.type !== 'assistant/live-chunk' || typeof turn !== 'number' || typeof step !== 'number') continue
+      if (event.type !== 'assistant/live-chunk') continue
       const { attemptId, chunk } = event.data
       const meter = follow(record, turn, step)
       meter.attempt = attemptId === undefined ? undefined : String(attemptId)
@@ -466,7 +465,7 @@ export function mountModelMetrics(sessions: DshToolSessions) {
         const id = node.getAttribute('data-chat-call-id')
         if (!id) continue
         const owned = (header: Element) => header.closest(callSelector) === node && visible(header)
-        const header = [...node.querySelectorAll('[data-program-call] [data-disclosure-header], [data-disclosure-header]')].find(owned)
+        const header = [...node.querySelectorAll('[data-disclosure-header]')].find(owned)
           ?? [...node.querySelectorAll('[data-sample][data-state]')].find(owned)
         if (!header) continue
         const candidates = tools.get(id) ?? []

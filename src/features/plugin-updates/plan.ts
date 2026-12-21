@@ -13,7 +13,6 @@ function parse(version: string) {
   const match = /^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version)
   return match && { core: match.slice(1, 4).map(n => BigInt(n)), pre: match[4]?.split('.') }
 }
-function channel(pre: string[] | undefined): string | undefined { return pre?.[0] }
 function compare(a: ReturnType<typeof parse>, b: ReturnType<typeof parse>): number {
   if (!a || !b) return 0
   for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1
@@ -29,7 +28,7 @@ function compare(a: ReturnType<typeof parse>, b: ReturnType<typeof parse>): numb
 }
 function onChannel(from: string, target: string): boolean {
   const a = parse(from), b = parse(target)
-  return !!a && !!b && compare(b, a) > 0 && channel(a.pre) === channel(b.pre)
+  return !!a && !!b && compare(b, a) > 0 && a.pre?.[0] === b.pre?.[0]
 }
 export function sameBundle(bundle: Bundle | undefined, item: Candidate): boolean {
   return !!bundle?.installed && bundle.version === item.from && bundle.source === item.source &&
@@ -129,13 +128,13 @@ function candidate(item: Candidate): Candidate {
 export async function makePlan(manager: Manager, market: Market | undefined, cache = new PlanCache(),
   mode: Mode = 'force', progress?: (completed: number,total: number) => void): Promise<Plan> {
   const bundles = (await manager.bundles()).filter(bundle => bundle.installed)
-  if (new Set(bundles.map(item => item.name)).size !== bundles.length) throw Error('duplicate-bundle')
   const rows: Row[] = bundles.map(({name,title,icon,version}) => ({name,title,icon,version}))
   const git: Bundle[] = [], npm: Bundle[] = []
   const byName = new Map(rows.map(row => [row.name,row]))
+  if (byName.size !== rows.length) throw Error('duplicate-bundle')
   for (const [i,b] of bundles.entries()) {
     if (b.name === SELF) rows[i].reason = 'self'
-    else if (b.official || !b.update || !b.version || !parse(b.version)) rows[i].reason = 'unsupported'
+    else if (b.official || (b.update !== 'registry' && b.update !== 'git') || !b.version || !parse(b.version)) rows[i].reason = 'unsupported'
     else (b.update === 'git' ? git : npm).push(b)
   }
   const base = (b: Bundle, to: string) => ({
@@ -164,7 +163,7 @@ export async function makePlan(manager: Manager, market: Market | undefined, cac
       return listing
     })
     const listing = result.value
-    const target = listing?.versions.find(v => v.bundle && !v.deprecated && !v.incompatible && onChannel(b.version!,v.version))
+    const target = listing?.versions.find(v => v.bundle && v.deprecated === undefined && v.incompatible === undefined && onChannel(b.version!,v.version))
     if (!listing || result.failed) { row.reason='unread'; row.previous=target?.version }
     else if (!target) row.reason = listing.omitted ? 'unread' : listing.versions.length ? 'ineligible' : 'current'
     else row.candidate = candidate({...base(b,target.version),kind:'registry',registry:listing.registry})

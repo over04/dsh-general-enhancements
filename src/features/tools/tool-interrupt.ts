@@ -13,7 +13,6 @@ interface Batch {
   id: string
   session: string
   stopping: boolean
-  failed: boolean
   stopRequest: Promise<boolean> | null
   entries: Map<string, Entry>
   key: object
@@ -23,7 +22,6 @@ interface Batch {
 
 
 const route = '/api/dsh-general-enhancements/tool-interrupt'
-const isObject = (value: unknown): value is object => value !== null && typeof value === 'object'
 
 export const interrupted = {
   isError: true,
@@ -48,18 +46,16 @@ export function mountToolInterrupt(ctx: HostScope) {
 
   function batchFor(exec: Execution, create = false) {
     const session = exec.agent?.session
-    if (!isObject(session) || !validId(session.id)) return
+    if (!validId(session?.id)) return
     // DSH 0.2.2 passes a per-model-step toolSet; 0.2.3 passes a toolStep.
     // PTC sub-dispatches inherit the same step as their outer call.
     const step = exec.toolStep ?? exec.toolSet
-    const admitted = isObject(step)
-    const key = admitted ? step : exec.signal
-    if (!isObject(key)) return
+    const key = step ?? exec.signal
     let byStep = sessions.get(session)
     if (!byStep && create) sessions.set(session, byStep = new WeakMap())
     let batch = byStep?.get(key)
     if (!batch && create && byStep) {
-      batch = {id:randomUUID(),session:session.id,stopping:false,failed:false,stopRequest:null,entries:new Map(),key,byStep,admitted}
+      batch = {id:randomUUID(),session:session.id,stopping:false,stopRequest:null,entries:new Map(),key,byStep,admitted:step != null}
       byStep.set(key,batch)
     }
     return batch
@@ -146,24 +142,23 @@ export function mountToolInterrupt(ctx: HostScope) {
           // A nested execution can still drain after its outer program has exited.
           // Keep its batch interruptible, anchored to the outer call only.
           const roots = new Set([...batch.entries.values()].map(entry => entry.root))
-          return [...roots].map(call => ({call, batch:batch.id, pending:batch.stopping && !batch.failed}))
+          return [...roots].map(call => ({call, batch:batch.id, pending:!!batch.stopRequest}))
         }))
       }
       if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) return json(null,415)
       let body: unknown
       try { body = await request.json() } catch { return json(null,400) }
-      if (!object(body) || !validId(body.session) || !validId(body?.batch)) return json(null,400)
+      if (!object(body) || !validId(body.session) || !validId(body.batch)) return json(null,400)
       const batch = live.get(body.batch)
       if (!batch || batch.session !== body.session) return json({state:'finished'},409)
       if (!batch.stopRequest) {
         batch.stopping = true
-        batch.failed = false
         // Send the remote stops before aborting their enclosing PTC programs.
         const entries = [...batch.entries.values()].sort((a,b)=>Number(b.remote!==null)-Number(a.remote!==null))
         batch.stopRequest = Promise.all(entries.map(entry=>entry.stop())).then(stopped => {
-          batch.failed = !stopped.every(Boolean)
-          if (batch.failed) batch.stopRequest = null
-          return !batch.failed
+          const ok = stopped.every(Boolean)
+          if (!ok) batch.stopRequest = null
+          return ok
         })
       }
       return await batch.stopRequest ? json({state:'stopping'},202) : json({state:'not-stopped'},503)

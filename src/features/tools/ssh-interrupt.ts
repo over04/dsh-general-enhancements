@@ -102,7 +102,6 @@ export function makeSshInterrupt(ssh: SshService) {
       }
       if (!await capability.promise || signal.aborted) return null
       const nonce = randomBytes(16).toString('hex')
-      let pending: Promise<boolean> | undefined
       let finished = false
       return {
         async run() {
@@ -114,11 +113,8 @@ export function makeSshInterrupt(ssh: SshService) {
           if (finished) void ssh.exec(alias,python(driver,'clean',nonce),{timeoutMs:4000}).catch(()=>{})
         },
         stop() {
-          if (pending) return pending
-          pending=ssh.exec(alias,python(driver,'stop',nonce),{timeoutMs:4500})
+          return ssh.exec(alias,python(driver,'stop',nonce),{timeoutMs:4500})
             .then(res=>res.success && res.stdout.trim()==='dsh-interrupted', ()=>false)
-            .finally(()=>{pending=undefined})
-          return pending
         },
       }
     },

@@ -5,20 +5,20 @@ import {bulkPath, bulkProtocol, cleanView, decodeAction, maxActionBytes, validTa
 import {PlanCache} from './plan.js'
 import {Queue} from './queue.js'
 import {enableDiscoverRevalidation,readingPlan} from './discover-refresh.js'
-import {bindManager, bindMarket, readStep, record, type Manager, type Market} from './service.js'
+import {bindManager, bindMarket, readStep, record, type Manager, type Market, type PluginManager, type PluginMarket} from './service.js'
 
 interface HostScope extends EffectScope {
   connection: HostConnection
-  pluginManager: unknown
+  pluginManager: PluginManager
   on(event: 'plugin-manager/update-state', callback: (value: unknown) => void): Disposer
   on(event: 'plugin-manager/changed' | 'plugin-market/changed', callback: () => void): Disposer
-  inject(uses: ['pluginMarket'], callback: (scope: EffectScope & {pluginMarket: unknown}) => void): void
+  inject(uses: ['pluginMarket'], callback: (scope: EffectScope & {pluginMarket: PluginMarket}) => void): void
 }
 export interface BulkHostContext {
   inject(uses: ['connection','pluginManager'], callback: (scope: HostScope) => void): void
 }
 interface Run {
-  queue: Queue; lastSeen: number; ticket?: string; started?: string
+  queue: Queue; lastSeen: number; ticket?: string
 }
 const keep = 24 * 60 * 60_000
 const previewAge = 15 * 60_000
@@ -26,18 +26,6 @@ const cap = 24
 const json = (value: unknown, status = 200) =>
   Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
 const bad = (error: BadRequest) => json({protocol:bulkProtocol,error},400)
-function browserPost(request: Request): boolean {
-  // DSH Connection has already authenticated this request as an owner and
-  // checked its ingress Host/Origin. Also refuse cross-site browser writes.
-  const site = request.headers.get('sec-fetch-site'), origin = request.headers.get('origin')
-  if (site && site !== 'same-origin') return false
-  if (!origin) return site === 'same-origin'
-  try {
-    const page = new URL(origin)
-    return page.origin === origin && (page.protocol === 'http:' || page.protocol === 'https:') &&
-      (site === 'same-origin' || page.host === request.headers.get('host'))
-  } catch { return false }
-}
 
 export function makeRuns(manager: Manager, now = Date.now) {
   const runs = new Map<string, Run>()
@@ -45,12 +33,14 @@ export function makeRuns(manager: Manager, now = Date.now) {
   let market: Market | undefined
   let busy = false
   let alive = true
-  function snapshot(run: Run) {
+  function snapshot(run: Run, status = 200) {
     const state = run.queue.get()
-    if (state.phase === 'ready' && state.plan && state.plan.at < now()-previewAge && !state.stale) run.queue.invalidate()
-    const view=viewOf(run.queue.get(),run.ticket)
-    if (state.phase==='ready' && state.plan && !view.stale) view.expiresIn=Math.max(0,state.plan.at+previewAge-now())
-    return json(view)
+    const view = viewOf(state,run.ticket)
+    if (state.phase === 'ready' && state.plan && !view.stale) {
+      view.expiresIn = Math.max(0,state.plan.at + previewAge - now())
+      view.stale = view.expiresIn === 0
+    }
+    return json(view,status)
   }
   async function guard(action: () => Promise<void>) {
     if (busy || !alive) return false
@@ -72,11 +62,7 @@ export function makeRuns(manager: Manager, now = Date.now) {
     }
   }
   async function fetch(request: Request): Promise<Response> {
-    if (!alive) return json(null,503)
-    if (request.method !== 'POST') return json(null,405)
-    if (!browserPost(request)) return json(null,403)
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return json(null,415)
-    if (Number(request.headers.get('content-length') ?? '0') > maxActionBytes) return json(null,413)
     let raw: unknown
     try {
       const body = await request.text()
@@ -90,53 +76,37 @@ export function makeRuns(manager: Manager, now = Date.now) {
     if (!action) return bad('action')
 
     let run = runs.get(id)
-    // A status check never creates a queue, starts a refresh or submits work.
-    if (action.action === 'status') {
-      if (!run) return json(cleanView())
-      run.lastSeen = now()
-      return snapshot(run)
+    if (!run) {
+      if (action.action !== 'preview') return json(cleanView(),action.action === 'status' ? 200 : 409)
+      trim()
+      if (runs.size >= cap) return json(null,429)
+      const queue = new Queue(manager,guard,randomUUID,cache)
+      queue.setMarket(market)
+      run = {queue,lastSeen:now()}
+      runs.set(id,run)
     }
+    run.lastSeen = now()
+    const {queue} = run
+    const {phase,plan,stale} = queue.get()
+    if (action.action === 'status') return snapshot(run)
     if (action.action === 'preview') {
-      if (!run) {
-        trim()
-        if (runs.size >= cap) return json(null,429)
-        const queue = new Queue(manager,guard,randomUUID,cache)
-        queue.setMarket(market)
-        run = {queue,lastSeen:now()}
-        runs.set(id,run)
-      }
-      run.lastSeen = now()
-      const {phase} = run.queue.get()
       if (phase !== 'running' && phase !== 'refreshing') {
         run.ticket = randomUUID()
-        run.started = undefined
-        void run.queue.refresh(action.mode)
+        void queue.refresh(action.mode)
       }
       return snapshot(run)
     }
-
-    if (!run) return json(cleanView(),409)
-    run.lastSeen = now()
-    if (action.ticket !== run.ticket) return json(viewOf(run.queue.get(),run.ticket),409)
+    if (action.ticket !== run.ticket) return snapshot(run,409)
     if (action.action === 'stop') {
-      run.queue.stop()
+      queue.stop()
       return snapshot(run)
     }
-    // Selection is by index in this tab's ticket-bound snapshot, never
-    // a package, registry, Git spec, build approval, or version from the browser.
-    if (run.started === action.ticket) return snapshot(run)
-    const s = run.queue.get()
-    if (s.phase !== 'ready' || s.stale || !s.plan || !s.plan.rows.some(row => row.candidate)) {
-      return json(viewOf(s,run.ticket),409)
-    }
-    if (s.plan.at < now() - previewAge) {
-      run.queue.invalidate()
-      return json(viewOf(run.queue.get(),run.ticket),409)
-    }
-    const candidates = s.plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
+    // A repeated confirmation reads the existing result, even after completion.
+    if (phase === 'running' || phase === 'done') return snapshot(run)
+    if (phase !== 'ready' || stale || !plan || plan.at + previewAge <= now()) return snapshot(run,409)
+    const candidates = plan.rows.flatMap(row => row.candidate ?? [])
     if (action.selected.some(index => index >= candidates.length)) return bad('selection')
-    run.started = action.ticket
-    void run.queue.start(s.plan,action.selected)
+    void queue.start(action.selected.map(index => candidates[index]))
     return snapshot(run)
   }
   return {
@@ -160,11 +130,10 @@ export function makeRuns(manager: Manager, now = Date.now) {
 }
 export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
   ctx.inject(['connection','pluginManager'], scope => {
-    const runs = makeRuns(bindManager(scope.pluginManager,'host'))
+    const runs = makeRuns(bindManager(scope.pluginManager))
     scope.effect(() => {
-      // Exact Connection fetch routes are owner-only in the supported DSH
-      // runtimes (rpc-host.ts's shared handler), unlike resources or gateway
-      // methods for guests. This route is not registered on a webserver.
+      // Connection enforces POST, origin and owner access. Desktop removes
+      // Origin and Sec-Fetch-Site when forwarding an admitted app request.
       const release = scope.connection.fetch.register({
         path:bulkPath, methods:['POST'], requestBody:'buffered', fetch:runs.fetch,
       })
@@ -175,7 +144,7 @@ export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
     scope.inject(['pluginMarket'], market => {
       market.effect(() => {
         const restore = enableDiscoverRevalidation(market.pluginMarket,runs.indexChanged)
-        const source = bindMarket(market.pluginMarket,'host')
+        const source = bindMarket(market.pluginMarket)
         runs.setMarket({...source,page:(url,opts)=>readingPlan(()=>source.page(url,opts))})
         const change = scope.on('plugin-market/changed', () => runs.change(true))
         return () => { change(); restore(); runs.setMarket(undefined) }

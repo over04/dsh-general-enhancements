@@ -11,9 +11,10 @@ export function watchInstalled(doc: Document,publish: (anchor: HTMLElement | nul
     toolbar = null
     if (anchor) { anchor.remove(); anchor = null; publish(null) }
   }
+  const attached = () => toolbar?.isConnected && !toolbar.hidden && anchor?.parentElement === toolbar
   function choose() {
     frame = 0
-    if (toolbar?.isConnected && !toolbar.hidden && anchor?.parentElement === toolbar) return
+    if (attached()) return
     clear()
     for (const candidate of doc.querySelectorAll<HTMLElement>(toolbarSelector)) {
       if (candidate.hidden || candidate.querySelector('['+installedAnchor+']')) continue
@@ -32,7 +33,7 @@ export function watchInstalled(doc: Document,publish: (anchor: HTMLElement | nul
   }
   const schedule = () => { if (!frame) frame = requestAnimationFrame(choose) }
   const observer = new MutationObserver(mutations => {
-    if (toolbar?.isConnected && !toolbar.hidden && anchor?.parentElement === toolbar) return
+    if (attached()) return
     if (anchor || mutations.some(item =>
       item.target instanceof Element && item.target.closest(toolbarSelector) ||
       [...item.addedNodes].some(node => node instanceof Element &&

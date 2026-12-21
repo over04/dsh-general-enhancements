@@ -1,3 +1,4 @@
+import {object} from '../../shared/host.js'
 import { Worker } from 'node:worker_threads'
 import type { OutputBlock, OutputTokenCounts, TokenizerProfile, TokenWorkerReply, TokenWorkerRequest } from './tokenizer-worker.js'
 
@@ -26,7 +27,7 @@ export interface TokenCounterContext {
 interface CounterState {
   key: string
   attempt: AttemptId
-  model?: string | undefined
+  model?: string
   blocks: Map<number, OutputBlock>
   oversize: Set<number>
   chars: number
@@ -34,29 +35,14 @@ interface CounterState {
   dirty: boolean
   inflight?: boolean
   failed?: boolean
-  timer?: NodeJS.Timeout | undefined
+  timer?: NodeJS.Timeout
   counts?: OutputTokenCounts & { profile: TokenizerProfile }
 }
 
 type Contribution = { index: number; kind: OutputBlock['kind']; terminal: boolean; content: string; call?: string; name?: string }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-function isTokenWorkerReply(value: unknown): value is TokenWorkerReply {
-  if (!isRecord(value) || typeof value.id !== 'number') return false
-  if (value.counts === undefined) return true
-  const counts = value.counts
-  return (value.profile === 'deepseek-v4' || value.profile === 'cl100k' ||
-    value.profile === 'o200k' || value.profile === 'fallback') &&
-    isRecord(counts) && typeof counts.reasoning === 'number' && typeof counts.text === 'number' &&
-    Array.isArray(counts.tools) && counts.tools.every((tool: unknown) =>
-      isRecord(tool) && typeof tool.call === 'string' && typeof tool.count === 'number')
-}
-
 function readContribution(chunk: unknown): Contribution | undefined {
-  if (!isRecord(chunk) || typeof chunk.index !== 'number' || !Number.isSafeInteger(chunk.index)) return
+  if (!object(chunk) || typeof chunk.index !== 'number' || !Number.isSafeInteger(chunk.index)) return
   const index = chunk.index
   switch (chunk.type) {
     case 'tool-call-delta':
@@ -70,7 +56,7 @@ function readContribution(chunk: unknown): Contribution | undefined {
         content: typeof chunk.text === 'string' ? chunk.text : '' }
     case 'block-end': {
       const block = chunk.block
-      if (!isRecord(block)) return
+      if (!object(block)) return
       if (block.type === 'tool-call') {
         return { index, kind: 'tool', terminal: true,
           content: typeof block.arguments === 'string' ? block.arguments : '',
@@ -84,7 +70,7 @@ function readContribution(chunk: unknown): Contribution | undefined {
   }
 }
 
-const keyOf = (session: string, turn: number, step: number) => JSON.stringify([session, turn, step])
+export const keyOf = (session: string, turn: number, step: number) => JSON.stringify([session, turn, step])
 const MAX_CHARS = 2_000_000
 const PULSE_MS = 300
 
@@ -94,7 +80,7 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
   const records = new Map<string, CounterState>()
   const jobs = new Map<number, CounterState>()
   let thread: Worker | undefined
-  let dead = false, serial = 0
+  let serial = 0
 
   function worker() {
     if (thread) return thread
@@ -112,20 +98,18 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
     }
     current.once('error', stopped)
     current.once('exit', stopped)
-    current.on('message', (message: unknown) => {
-      if (!isTokenWorkerReply(message)) return
+    current.on('message', (message: TokenWorkerReply) => {
       const {id} = message
-      const counts = 'counts' in message ? message.counts : undefined
       const state = jobs.get(id)
       jobs.delete(id)
-      if (!state || dead || records.get(state.key) !== state) return
+      if (!state || records.get(state.key) !== state) return
       state.inflight = false
-      if (!counts || state.failed) {
+      if (!('counts' in message) || state.failed) {
         state.failed = true
         state.blocks.clear()
         return
       }
-      if ('profile' in message) state.counts = {...counts, profile: message.profile}
+      state.counts = {...message.counts, profile: message.profile}
       if (state.finished && !state.dirty) state.blocks.clear()
       else if (state.dirty) schedule(state)
     })
@@ -134,7 +118,7 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
 
   function flush(state: CounterState) {
     state.timer = undefined
-    if (dead || state.failed || state.inflight || !state.dirty || records.get(state.key) !== state) return
+    if (state.failed || records.get(state.key) !== state) return
     state.dirty = false
     const id = ++serial
     try {
@@ -152,13 +136,13 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
   }
 
   function schedule(state: CounterState) {
-    if (dead || state.failed || state.inflight || !state.dirty) return
+    if (state.failed || state.inflight) return
     if (state.finished) {
       clearTimeout(state.timer)
       flush(state)
     } else if (state.timer === undefined) {
       state.timer = setTimeout(() => flush(state),state.chars>80_000 ? 1000 : PULSE_MS)
-      state.timer.unref?.()
+      state.timer.unref()
     }
   }
 
@@ -180,8 +164,7 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
     if (frame.type === 'start') {
       const key = keyOf(session,frame.turn,frame.step)
       const selection = selected.get(agent)
-      const previous = records.get(key)
-      if (previous) release(previous)
+      release(records.get(key))
       const state: CounterState = {key,attempt:frame.attemptId,
         model:selection?.key===key ? selection.model : agent.model?.current()?.model,
         blocks:new Map(),oversize:new Set(),chars:0,finished:false,dirty:false}
@@ -202,12 +185,13 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
       else if (!state.inflight) state.blocks.clear()
       return
     }
-    if (frame.type !== 'chunk' || state.failed) return
+    if (state.failed) return
     const contribution = readContribution(frame.chunk)
     if (!contribution) return
-    const {index, kind, terminal, content, call} = contribution
-    const before = state.blocks.get(index)
+    const {index, kind, terminal, content} = contribution
     if (state.oversize.has(index)) return
+    const before = state.blocks.get(index)
+    const call = kind === 'tool' ? contribution.call ?? before?.call : undefined
     const text = terminal ? content : (before?.text ?? '') + content
     const name = kind === 'tool' ? contribution.name ?? before?.name ?? '' : undefined
     if (before?.text === text && before?.kind === kind && before?.call === call && before?.name === name) return
@@ -235,7 +219,6 @@ export function mountTokenCounter(ctx: TokenCounterContext) {
         tools:state.counts?.tools??[], profile:state.counts?.profile, finished:state.finished && !state.dirty && !state.inflight || !!state.failed} : undefined
     },
     dispose() {
-      dead = true
       step(); frames(); detach()
       for (const state of records.values()) release(state)
       records.clear(); active.clear(); jobs.clear()

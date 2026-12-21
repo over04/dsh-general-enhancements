@@ -172,7 +172,7 @@ ${ptc ? '- id: agent-preset-registry\n  config:\n    default: ptc\n' : ''}`)
     serverExit=exited(server)
     const url=await boot(server,serverExit)
     browser=await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
-    const page=await browser.newPage(process.env.DSH_TEST_DESKTOP ? {viewport:{width:1280,height:800}} : devices['iPhone 13'])
+    const page=await browser.newPage({...(process.env.DSH_TEST_DESKTOP ? {viewport:{width:1280,height:800}} : devices['iPhone 13']), locale:'en-US'})
     page.setDefaultTimeout(12000)
     if (steer) {
       page.on('pageerror', error => console.log('Page error:', error.message))

@@ -65,8 +65,9 @@ try {
   browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
   for (const mode of ['desktop', 'mobile']) {
     const mobile = mode === 'mobile'
-    const page = await browser.newPage(mobile ? { ...devices['iPhone 13'], defaultTimeout: 12_000 }
-      : { viewport: { width: 1280, height: 820 }, defaultTimeout: 12_000 })
+    const page = await browser.newPage(mobile ? { ...devices['iPhone 13'], locale: 'en-US' }
+      : { viewport: { width: 1280, height: 820 }, locale: 'en-US' })
+    page.setDefaultTimeout(12_000)
     const click = control => mobile ? control.tap() : control.click()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     const onboarding = page.getByRole('button', { name: 'Continue', exact: true })

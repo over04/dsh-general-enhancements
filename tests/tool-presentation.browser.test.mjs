@@ -89,7 +89,7 @@ test('Tool summaries, previews and elapsed time coexist in DSH Web',{timeout:150
     })
     browser=await webkit.launch(process.env.BROWSER_EXECUTABLE?{executablePath:resolve(process.env.BROWSER_EXECUTABLE)}:{})
     for(const layout of (process.env.DSH_PRESENTATION_DESKTOP ? ['desktop'] : ['mobile','desktop'])) {
-      const page=await browser.newPage(layout==='mobile'?devices['iPhone 13']:{viewport:{width:1280,height:800}})
+      const page=await browser.newPage({...(layout==='mobile'?devices['iPhone 13']:{viewport:{width:1280,height:800}}), locale:'en-US'})
       page.on('pageerror',error=>console.log(layout,'page:',error.message))
       page.on('response',response=>{if(response.url().includes('client.tool'))console.log(layout,'chunk:',response.status(),response.url())})
       page.setDefaultTimeout(14_000)

@@ -7,15 +7,15 @@ export const bulkPath = '/api/dsh-general-enhancements/plugin-updates'
 export const tabKey = 'dsh-general-enhancements.bulk-tab'
 export const draftKey = 'dsh-general-enhancements.bulk-draft'
 export const dialogKey = 'dsh-general-enhancements.bulk-dialog'
-export const phases = ['idle','refreshing','ready','running','done','error'] as const
+const phases = ['idle','refreshing','ready','running','done','error'] as const
 const messages = ['refresh','busy','stopped','changed','attention'] as const
-export const badRequests = ['tab','body','action','selection'] as const
+const badRequests = ['tab','body','action','selection'] as const
 export type BadRequest = typeof badRequests[number]
 const statuses = ['queued','starting','checking','removing','installing','restoring','applied','restart','stale',
   'failed','restored','restore-failed','approval','cancelled','unknown','not-run'] as const satisfies readonly Status[]
 
 export interface Item {
-  key?: string; name: string; title?: LocalizedTitle; icon?:string; from: string; to: string; kind: 'registry' | 'git'; authority?: string
+  key?: string; name: string; title?: LocalizedTitle; icon?:string; from: string; to: string; kind: 'registry' | 'git'
 }
 export interface Task {item: Item; status: Status; oldVersionRestored?: boolean; version?:string; failure?:Failure}
 export interface Issue {name:string; title?:LocalizedTitle; icon?:string; version?:string; reason:'unread'|'conflict'|'source'|'limit'; previous?:string}
@@ -27,8 +27,8 @@ export type Action = {action:'preview'; mode?:'force'|'failed'} | {action:'stop'
   | {action:'start'; ticket:string; selected:number[]}
 const maxSelection = 2048
 export const maxActionBytes = 16_384
-export function validSelection(value: unknown): value is number[] {
-  return Array.isArray(value) && value.length <= maxSelection &&
+function validSelection(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 &&
     value.every((index,i) => Number.isSafeInteger(index) && index >= 0 && index < maxSelection &&
       (i === 0 || value[i-1] < index))
 }
@@ -36,7 +36,7 @@ export const cleanView = (): View => ({phase:'idle',protocol:bulkProtocol,items:
 export function validTab(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 }
-export function validTicket(value: unknown): value is string {
+function validTicket(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
 }
 export function decodeAction(raw: unknown): Action | {action:'status'} | undefined {
@@ -49,14 +49,11 @@ export function decodeAction(raw: unknown): Action | {action:'status'} | undefin
     return {action:'preview',mode:value.mode}
   if (!validTicket(value.ticket)) return
   if (value.action === 'stop' && length === 2) return {action:'stop',ticket:value.ticket}
-  if (value.action === 'start' && length === 3 && validSelection(value.selected) && value.selected.length)
+  if (value.action === 'start' && length === 3 && validSelection(value.selected))
     return {action:'start',ticket:value.ticket,selected:value.selected}
 }
-function itemOf(item: Candidate): Item {
-  const address = item.kind === 'git' ? item.index : item.registry
-  let authority: string | undefined
-  try { if (address) authority = new URL(address).host || undefined } catch { /* Not a URL; report only kind. */ }
-  return {key:item.key,name:item.name,title:item.title,from:item.from,to:item.to,kind:item.kind,authority}
+function itemOf({key,name,title,from,to,kind}: Candidate): Item {
+  return {key,name,title,from,to,kind}
 }
 export function viewOf(state: State, ticket: string | undefined): View {
   const p = state.plan
@@ -103,7 +100,7 @@ function decodeItem(raw: unknown): Item | undefined {
   const value = record(raw), name = text(value?.name,256), from = text(value?.from,256), to = text(value?.to,256)
   if (!name || !from || !to || !value || (value.kind !== 'registry' && value.kind !== 'git')) return
   const title = decodeTitle(value.title)
-  return { key:text(value.key,64),name,from,to,kind:value.kind,title,icon:localIcon(value.icon),authority:text(value.authority,255) }
+  return { key:text(value.key,64),name,from,to,kind:value.kind,title,icon:localIcon(value.icon) }
 }
 function decodeTitle(value: unknown): LocalizedTitle | undefined {
   const names = record(value)

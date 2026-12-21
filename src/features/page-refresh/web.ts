@@ -1,3 +1,5 @@
+import {visible} from '../../web/conversation.js'
+
 // Put the action in the expanded sidebar itself, including the mobile
 // drawer; the collapsed rail and the conversation header stay native.
 export function mountPageRefresh() {
@@ -34,9 +36,6 @@ export function mountPageRefresh() {
   button.append(icon)
   button.addEventListener('click', () => window.location.reload())
 
-  const visible = (node: Element) => !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
-  const find = (query: string) => Array.from(document.querySelectorAll(query)).find(visible)
   let frame: number | null = null
   function paint() {
     frame = null
@@ -44,7 +43,7 @@ export function mountPageRefresh() {
     const label = /^zh\b/i.test(lang) ? '刷新页面' : 'Refresh page'
     button.setAttribute('aria-label', label)
     button.title = label
-    const toggle = find(selector + ':not([data-sidebar-collapsed] *)')
+    const toggle = [...document.querySelectorAll(selector + ':not([data-sidebar-collapsed] *)')].find(visible)
     if (!toggle) button.remove()
     else if (button.nextElementSibling !== toggle) toggle.before(button)
   }

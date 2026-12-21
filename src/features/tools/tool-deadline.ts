@@ -17,10 +17,7 @@ function lookup(ctx: HostScope, exec: Execution, name: LookupName): unknown {
 function activePolicy(ctx: HostScope): boolean {
   const loader = ctx.get?.('loader')
   if (!object(loader) || typeof loader.entries !== 'function') return false
-  const rows: unknown = loader.entries()
-  if ((!object(rows) && !Array.isArray(rows)) ||
-      !(Symbol.iterator in rows)) return false
-  for (const row of rows as Iterable<unknown>) {
+  for (const row of loader.entries() as Iterable<unknown>) {
     if (object(row) && object(row.options) && row.options.name === timeoutPolicyPackage &&
         object(row.fiber) && row.fiber.uid != null && !row.disabled) return true
   }
@@ -34,8 +31,7 @@ function jobWaitTimeout(ctx: HostScope, exec: Execution, schema: ToolSchema | un
       (args.timeout_ms !== undefined && !positive(args.timeout_ms))) return
   const properties = schema?.parameters?.properties
   if (schema?.name !== 'job_output' || properties?.job_id?.type !== 'string' ||
-      properties?.wait?.type !== 'boolean' || properties?.timeout_ms?.type !== 'number' ||
-      properties?.timeout_ms?.description !== 'Max wait in milliseconds with wait: true. Defaults to and is capped by configuration.') return
+      properties?.wait?.type !== 'boolean' || properties?.timeout_ms?.type !== 'number') return
   // An already finished job does not enter a timed wait. The owner-aware
   // getter only reads state; it never waits, consumes output or changes the job.
   const jobs = lookup(ctx,exec,'jobs')
@@ -79,7 +75,7 @@ export function resolveToolTimeout(ctx: HostScope, exec: Execution): number | un
     const args = exec.arguments
     if (exec.name === 'job_output') {
       const jobBudget = jobWaitTimeout(ctx,exec,definition ?? exec.schema,args)
-      if (validMs(jobBudget)) limits.push(jobBudget)
+      if (jobBudget !== undefined) limits.push(jobBudget)
     } else if (object(args) && (args.timeoutMs === undefined || positive(args.timeoutMs)) &&
         args.sandbox_permissions === undefined && args.justification === undefined) {
       if (exec.name === 'run_code' && (exec.rootCallId == null || exec.rootCallId === exec.callId) &&

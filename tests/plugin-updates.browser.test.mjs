@@ -142,14 +142,14 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
     const tab = 'ab'.repeat(16)
     const headers = {origin:route.origin,'sec-fetch-site':'same-origin','content-type':'application/json'}
     if (!stock) {
-      const unauth = await fetch(route,{method:'POST',headers,body:JSON.stringify({action:'status',tab})})
+      const unauth = await fetch(route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'status',tab})})
       assert.ok([401,403].includes(unauth.status),'bulk endpoint must require DSH owner authentication')
     }
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
     for (const mode of modes) {
       const options = mode === 'mobile' ? devices['iPhone 13'] : {viewport:{width:1280,height:820}}
-      const page = await browser.newPage({...options,locale:'en-US',defaultTimeout:6500})
-        page.setDefaultTimeout(6500)
+      const page = await browser.newPage({...options,locale:'en-US'})
+      page.setDefaultTimeout(6500)
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       try {
@@ -166,6 +166,9 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
           assert.equal(await batch.evaluate(node => node.closest('[data-dsh-general-installed-updates]') !== null),true)
           const owner = await page.request.post(route.href,{headers,data:{action:'status',tab}})
           assert.equal(owner.status(),200,await owner.text())
+          // Desktop's bridge forwards the owner's JSON without browser origin headers.
+          const forwarded = await page.request.post(route.href,{data:{action:'status',tab}})
+          assert.equal(forwarded.status(),200,await forwarded.text())
           const crossSite = await page.request.post(route.href,{data:{action:'preview',tab},
             headers:{...headers,origin:'https://example.invalid','sec-fetch-site':'cross-site'}})
           assert.equal(crossSite.status(),403)
@@ -298,6 +301,16 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
               await dialog.locator('[data-update-status="installing"]').waitFor()
               await page.reload({waitUntil:'domcontentloaded'})
               await dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="installing"]').waitFor({timeout:9500})
+              const progress = dialog.getByRole('progressbar')
+              assert.equal(await progress.getAttribute('aria-valuenow'),'0','an active download is not complete')
+              assert.equal(await progress.getAttribute('aria-valuemax'),'1')
+              assert.match(await progress.getAttribute('aria-label'),/Installing.*dge-fixture-good/)
+              const motion = () => progress.locator('.dge-updates-activity').evaluate(node =>
+                getComputedStyle(node,'::after').animationName)
+              assert.equal(await motion(),'dge-updates-sweep')
+              await page.emulateMedia({reducedMotion:'reduce'})
+              assert.equal(await motion(),'none')
+              await page.emulateMedia({reducedMotion:'no-preference'})
               assert.equal(await dialog.locator('[data-update-name="dge-fixture-rollback"]').count(),0)
               assert.equal(await start(1).count(),0,'reopened dialog must not ask for a second start')
               await shot('refresh-during-update')

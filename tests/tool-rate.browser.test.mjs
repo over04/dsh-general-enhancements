@@ -189,8 +189,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
       const mode = scenario === 'short-mobile' ? 'short' : scenario
       const mobile = mode === 'mobile' || mode === 'stop' || scenario === 'short-mobile'
       const page = await browser.newPage(mobile
-        ? { ...devices['iPhone 13'], reducedMotion: 'reduce' }
-        : { viewport: { width: 1280, height: 820 } })
+        ? { ...devices['iPhone 13'], locale:'en-US', reducedMotion:'reduce' }
+        : { viewport: { width: 1280, height: 820 }, locale:'en-US' })
       page.on('console', line => { if (line.type() === 'error') console.log(mode, line.text()) })
       page.on('pageerror', err => console.log(mode, 'page error:', err.message))
       page.setDefaultTimeout(12_000)

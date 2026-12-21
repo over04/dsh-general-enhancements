@@ -1,4 +1,4 @@
-/** Run confirmed targets through the official Remote, strictly one at a time. */
+/** Run confirmed targets through the DSH plugin manager, strictly one at a time. */
 import {makePlan, sameBundle, PlanCache, type Mode, type Plan} from './plan.js'
 import type {Candidate, Failure, Manager, Market, Step} from './service.js'
 
@@ -7,7 +7,6 @@ export type Status = 'queued' | 'starting' | Step | 'applied' | 'restart' | 'sta
 export interface Job { item: Candidate; status: Status; oldVersionRestored?: boolean; version?: string; failure?: Failure }
 export interface State {
   readonly phase: 'idle' | 'refreshing' | 'ready' | 'running' | 'done' | 'error'
-  readonly marketAvailable: boolean
   readonly plan?: Plan
   readonly checking?: {completed:number; total:number}
   readonly stale?: boolean
@@ -19,8 +18,7 @@ type Guard = (run: () => Promise<void>) => Promise<boolean>
 const success = (application: string) => application === 'applied' || application === 'restart-required'
 
 export class Queue {
-  private snapshot: State = {phase: 'idle', marketAvailable: false, jobs: []}
-  private readonly listeners = new Set<() => void>()
+  private snapshot: State = {phase: 'idle', jobs: []}
   private market?: Market
   private generation = 0
   private alive = true
@@ -28,14 +26,9 @@ export class Queue {
   constructor(private manager: Manager, private guard: Guard, private requestId: () => string,
     private cache = new PlanCache()) {}
   get = (): State => this.snapshot
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
-  }
   private patch(change: Partial<State>): void {
     if (!this.alive) return
     this.snapshot = {...this.snapshot, ...change}
-    for (const listener of this.listeners) listener()
   }
   private job(index: number, status: Status, extra: Partial<Job> = {}): void {
     this.patch({jobs: this.snapshot.jobs.map((job, i) => i === index ? {...job, status, ...extra} : job)})
@@ -43,7 +36,6 @@ export class Queue {
   setMarket(market: Market | undefined): void {
     if (this.market === market) return
     this.market = market
-    this.patch({marketAvailable: !!market})
     this.invalidate()
   }
   invalidate(stopActive = true): void {
@@ -55,7 +47,6 @@ export class Queue {
   dispose(): void {
     this.alive = false
     this.generation++
-    this.listeners.clear()
   }
   progress(id: string, step: Step): void {
     if (this.active?.id === id) this.job(this.active.index, step)
@@ -75,13 +66,8 @@ export class Queue {
   stop(): void {
     if (this.snapshot.phase === 'running') this.patch({stop: true, message: 'stopped'})
   }
-  async start(plan: Plan, selected?: readonly number[]): Promise<void> {
-    if (!this.alive || this.snapshot.phase !== 'ready' || this.snapshot.stale || this.snapshot.plan !== plan) return
-    const all = plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
-    if (selected?.some(i => !Number.isSafeInteger(i) || i < 0 || i >= all.length) ||
-        (selected && new Set(selected).size !== selected.length)) return
-    const candidates = selected ? selected.map(index => all[index]) : all
-    if (candidates.length === 0) return
+  async start(candidates: readonly Candidate[]): Promise<void> {
+    if (!this.alive || this.snapshot.phase !== 'ready' || this.snapshot.stale || !candidates.length) return
     this.patch({phase: 'running', stop: false, message: undefined,
       jobs: candidates.map(item => ({item, status: 'queued'}))})
     try {
@@ -119,7 +105,7 @@ export class Queue {
       })
       if (to !== item.to || (from !== item.from && !(step === 'check' && !result.changed)))
         return this.halt(index, 'unknown')
-      if (result.application === 'applied' || result.application === 'restart-required') {
+      if (success(result.application)) {
         if (current?.installed && current.version === item.to && current.enabled === item.enabled) {
           this.job(index, result.application === 'applied' ? 'applied' : 'restart')
           return true

@@ -26,7 +26,6 @@ export interface Execution {
 }
 export interface ToolParameter {
   type?: string
-  description?: string
 }
 export interface ToolParameters {
   properties?: Record<string, ToolParameter>

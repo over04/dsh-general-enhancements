@@ -96,7 +96,9 @@ test('job_output reads its own live budget for normal and PTC, never starts or k
   assert.equal(run({timeout_ms:-1}),undefined)
   const native = {...exec('job_output',{job_id:'demo-job',wait:true,timeout_ms:150_000},schema),agent}
   assert.equal(resolveToolTimeout(host,native),150_000)
-  const custom = {...native,definition:{...schema,parameters:{properties:{job_id:{type:'string'},wait:{type:'boolean'},timeout_ms:{type:'number'}}}}}
+  schema.parameters.properties.timeout_ms.description = '等待上限（毫秒）'
+  assert.equal(resolveToolTimeout(host,native),150_000)
+  const custom = {...native,definition:{...schema,parameters:{properties:{job_id:{type:'string'},wait:{type:'boolean'}}}}}
   assert.equal(resolveToolTimeout(host,custom),undefined)
   status = 'completed'
   assert.equal(run({timeout_ms:150_000}),undefined)

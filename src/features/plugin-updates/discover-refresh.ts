@@ -140,21 +140,19 @@ export function enableDiscoverRevalidation(service: unknown,onRefresh?:()=>void)
   const pending = market.pending as Map<string,Promise<unknown>>
   let active = true
   const read: ReadDocument = async function(url,refresh,fetchedAt) {
-    const address = active && refresh === true ? httpAddress(url) : undefined
     const native=()=>original.call(this,url,refresh,fetchedAt)
-    if (!active || refresh!==true) return native()
+    if (!active || !refresh) return native()
+    const address = httpAddress(url)
     const external=!batchRead.getStore()
-    if (!address || address.href!==url) {
-      const result=await native()
-      if (active && external) onRefresh?.()
-      return result
+    let result
+    if (!address || address.href!==url) result = await native()
+    else {
+      // An ordinary read already in flight must finish before revalidation.
+      const inFlight = pending.get(url)
+      if (inFlight) await inFlight.catch(() => {})
+      if (!active) return native()
+      result = await (restoreReader ? force.run(url,native) : revalidateDuring(address,native))
     }
-    // A separate normal read may already be in flight for the same URL.
-    // Do not count its potentially cached response as a forced refresh.
-    const inFlight = pending.get(url)
-    if (inFlight) await inFlight.catch(() => {})
-    if (!active) return native()
-    const result=await (restoreReader ? force.run(url,native) : revalidateDuring(address,native))
     if (active && external) onRefresh?.()
     return result
   }

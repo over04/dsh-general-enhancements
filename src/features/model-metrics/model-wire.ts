@@ -1,7 +1,8 @@
 import {modelWirePath, type WireSample} from '../../shared/metrics.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { mountTokenCounter } from './token-counter.js'
+import {object, validId, type HostConnection} from '../../shared/host.js'
+import { keyOf, mountTokenCounter } from './token-counter.js'
 import type { Disposer, TokenCounterContext } from './token-counter.js'
 
 interface PiAiRequest {
@@ -12,34 +13,18 @@ interface PiAiRequest {
 
 type PiAiRequestHeadersHook = (request: PiAiRequest, headers: Headers, next: () => Headers) => Headers
 
-type FetchRoute = {
-  path: string
-  methods: ['GET']
-  requestBody: 'buffered'
-  fetch(request: Request): Promise<Response>
-}
-
 export type ModelWireContext = TokenCounterContext & {
   on(event: 'llm-pi-ai/request-headers', listener: PiAiRequestHeadersHook, options: { global: true }): Disposer
-  connection: { fetch: { register(route: FetchRoute): Disposer } }
+  connection: HostConnection
 }
 
 type ActiveAttempt = { session: string; key: string; attempt: string | number }
 type ProviderAttempt = ActiveAttempt & { origin: string }
 type WireRequest = { method: string; path: string; origin: string; headers: unknown }
+type WireEvent = {request: WireRequest; chunk?: unknown}
 type WireCounter = { owner: ActiveAttempt; bytes: number; sent: number; uploadEnded: boolean; id?: number }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-function isWireRequest(value: unknown): value is WireRequest {
-  return isRecord(value) && typeof value.method === 'string' &&
-    typeof value.path === 'string' && typeof value.origin === 'string'
-}
-
 const requestPath = /\/(?:messages|responses|chat\/completions|[^/?]+:streamGenerateContent)(?:\?|$)/
-const keyOf = (session: string, turn: number, step: number) => JSON.stringify([session, turn, step])
 
 function header(headers: unknown, name: string) {
   if (!Array.isArray(headers)) return ''
@@ -54,12 +39,9 @@ export function observeModelResponses(
   publish: (sample: WireCounter, ended: boolean) => void,
 ) {
   const inflight = new WeakMap<object, WireCounter>()
-  function tracked(input: unknown) {
-    return isRecord(input) && isRecord(input.request) ? inflight.get(input.request) : undefined
-  }
-  function chunk(input: unknown, direction: 'sent' | 'bytes') {
-    const item = tracked(input)
-    if (!item || !isRecord(input)) return
+  function chunk(input: WireEvent, direction: 'sent' | 'bytes') {
+    const item = inflight.get(input.request)
+    if (!item) return
     const part = input.chunk
     const size = typeof part === 'string' ? Buffer.byteLength(part) :
       ArrayBuffer.isView(part) ? part.byteLength : 0
@@ -67,25 +49,25 @@ export function observeModelResponses(
     item[direction] += size
     publish(item, false)
   }
-  function finish(input: unknown) {
-    const item = tracked(input)
-    if (!item || !isRecord(input) || !isRecord(input.request)) return
+  function finish(input: WireEvent) {
+    const item = inflight.get(input.request)
+    if (!item) return
     inflight.delete(input.request)
     item.uploadEnded = true
     if (item.sent || item.bytes) publish(item, true)
   }
 
-  const listeners: ReadonlyArray<readonly [string, (input: unknown) => void]> = [
+  const listeners: ReadonlyArray<readonly [string, (input: WireEvent) => void]> = [
     ['undici:request:create', input => {
-      if (!isRecord(input) || !isWireRequest(input.request)) return
-      const {request} = input
-      if (request.method !== 'POST' || !requestPath.test(request.path)) return
+      const request = input.request
+      if (request.method !== 'POST' || typeof request.path !== 'string' || !requestPath.test(request.path) ||
+          typeof request.origin !== 'string') return
       const owner = resolve(request)
       if (owner) inflight.set(request, {owner, bytes: 0, sent: 0, uploadEnded: false})
     }],
     ['undici:request:bodyChunkSent', input => chunk(input, 'sent')],
     ['undici:request:bodySent', input => {
-      const item = tracked(input)
+      const item = inflight.get(input.request)
       if (!item || item.uploadEnded) return
       item.uploadEnded = true
       if (item.sent) publish(item, false)
@@ -95,7 +77,11 @@ export function observeModelResponses(
     ['undici:request:error', finish],
   ]
   const safe = listeners.map(([name, listener]) => [
-    name, (input: unknown) => { try { listener(input) } catch { /* A meter failure cannot fail a model request. */ } },
+    name, (input: unknown) => {
+      try {
+        if (object(input) && object(input.request)) listener(input as WireEvent)
+      } catch { /* A meter failure cannot fail a model request. */ }
+    },
   ] as const)
   for (const [name, listener] of safe) subscribe(name, listener)
   return () => { for (const [name, listener] of safe) unsubscribe(name, listener) }
@@ -163,7 +149,7 @@ export function mountModelWire(ctx: ModelWireContext) {
       const session = params.get('session')
       const turn = params.get('turn')
       const step = params.get('step')
-      const valid = session && session.length <= 160 && /^\d{1,9}$/.test(turn ?? '') && /^\d{1,9}$/.test(step ?? '')
+      const valid = validId(session) && /^\d{1,9}$/.test(turn ?? '') && /^\d{1,9}$/.test(step ?? '')
       const records = valid ? totals.get(keyOf(session, Number(turn), Number(step))) : undefined
       const tokens = valid ? tokenCounter.get(session, Number(turn), Number(step)) : undefined
       return Response.json({samples:records ? [...records.values()] : [],tokens}, {headers: {'Cache-Control': 'no-store'}})

@@ -85,8 +85,9 @@ try {
   browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
   for (const mode of ['desktop', 'mobile']) {
     const page = await browser.newPage(mode === 'mobile'
-      ? { ...devices['iPhone 13'], defaultTimeout: 12_000 }
-      : { viewport: { width: 1280, height: 820 }, defaultTimeout: 12_000 })
+      ? { ...devices['iPhone 13'], locale: 'en-US' }
+      : { viewport: { width: 1280, height: 820 }, locale: 'en-US' })
+    page.setDefaultTimeout(12_000)
     if (mode === 'mobile') await page.addInitScript(() => {
       const real = window.visualViewport
       const simulated = new EventTarget()

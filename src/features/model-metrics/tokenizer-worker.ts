@@ -14,8 +14,8 @@ interface ProfileRule<Profile extends string> {
 export interface OutputBlock {
   kind: 'reasoning' | 'text' | 'tool'
   text: string
-  call?: string | undefined
-  name?: string | undefined
+  call?: string
+  name?: string
 }
 
 export interface OutputTokenCounts {
@@ -31,19 +31,6 @@ export interface TokenWorkerRequest {
 }
 export type TokenWorkerReply = { id: number } | { id: number; counts: OutputTokenCounts; profile: TokenizerProfile }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-function isTokenWorkerRequest(value: unknown): value is TokenWorkerRequest {
-  return isRecord(value) && typeof value.id === 'number' &&
-    (value.model === undefined || typeof value.model === 'string') &&
-    Array.isArray(value.blocks) && value.blocks.every((block: unknown) =>
-      isRecord(block) && (block.kind === 'reasoning' || block.kind === 'text' || block.kind === 'tool') &&
-      typeof block.text === 'string' && (block.call === undefined || typeof block.call === 'string') &&
-      (block.name === undefined || typeof block.name === 'string'))
-}
-
 const MATCH_FLOOR = 0.30
 const PROFILES: readonly ProfileRule<NativeProfile>[] = [
   {profile:'deepseek-v4', names:['deepseek-v4.1','deepseek-v4','deepseek-flash']},
@@ -57,6 +44,7 @@ export function tokenizerProfile<Profile extends string>(raw: unknown, profiles:
 export function tokenizerProfile(raw: unknown, profiles: readonly ProfileRule<string>[] = PROFILES): string {
   const model = String(raw??'').split('/').at(-1)?.trim().toLowerCase().replace(/[_ ]+/g,'-')
   if (!model) return 'fallback'
+  const parts = model.split(/[^a-z0-9]+/)
   let width = 0
   let match: string | undefined
   let tied = false
@@ -64,7 +52,7 @@ export function tokenizerProfile(raw: unknown, profiles: readonly ProfileRule<st
     const expanded = row.names.filter(name=>model.includes(name)).map(name=>name.length)
     // Guard very short model IDs against matching inside unrelated words.
     for (const name of row.shortNames??[]) {
-      if (model.split(/[^a-z0-9]+/).includes(name)) expanded.push(name.length)
+      if (parts.includes(name)) expanded.push(name.length)
     }
     const score = Math.max(0,...expanded)
     if (score > width) { width=score; match=row.profile; tied=false }
@@ -119,9 +107,7 @@ export async function countOutputTokens(model: unknown,blocks: readonly OutputBl
 
 if (parentPort) {
   const port = parentPort
-  port.on('message', async (request: unknown) => {
-    if (!isTokenWorkerRequest(request)) return
-    const { id, model, blocks } = request
+  port.on('message', async ({id,model,blocks}: TokenWorkerRequest) => {
     try { port.postMessage({ id, ...await countOutputTokens(model, blocks) } satisfies TokenWorkerReply) }
     catch { port.postMessage({ id } satisfies TokenWorkerReply) }
   })

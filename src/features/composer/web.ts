@@ -99,6 +99,7 @@ function icon(d: string, size: number) {
 }
 
 export function mountComposer() {
+  if (typeof HTMLElement.prototype.showPopover !== 'function') return
   const entries = new Map<HTMLElement, ReturnType<typeof attach>>()
   const style = document.createElement('style')
   style.textContent = styleText
@@ -114,6 +115,7 @@ export function mountComposer() {
     const button = document.createElement('button')
     button.type = 'button'
     button.setAttribute(marker, '')
+    button.setAttribute('aria-haspopup', 'dialog')
     button.setAttribute('data-composer-overlay', '')
     button.append(icon(openIcon, 16))
     const bar = document.createElement('div')
@@ -130,7 +132,7 @@ export function mountComposer() {
     bar.append(title, save)
     const saved = new Map<string, [HTMLElement, string | null]>()
     function setAttribute(node: HTMLElement, name: string, value: string) {
-      if (!saved.has(name)) saved.set(name, [node, node.getAttribute(name)])
+      saved.set(name, [node, node.getAttribute(name)])
       node.setAttribute(name, value)
     }
 
@@ -161,18 +163,17 @@ export function mountComposer() {
       title.textContent = name
       bar.hidden = !open
       saveLabel.data = zh ? '保存' : 'Save'
-      button.hidden = open || !editor.matches(editorSelector) || typeof card.showPopover !== 'function'
+      button.hidden = open || !editor.matches(editorSelector)
       button.setAttribute('aria-label', label)
       button.title = label
       button.setAttribute('aria-expanded', String(open))
-      button.setAttribute('aria-haspopup', 'dialog')
       if (open) card.setAttribute('aria-label', name)
     }
     function close(restoreFocus = true) {
       if (!open) return
       open = false
       if (closeActive === close) closeActive = undefined
-      if (typeof card.hidePopover === 'function' && card.matches(':popover-open')) card.hidePopover()
+      if (card.matches(':popover-open')) card.hidePopover()
       for (const [name, [node, value]] of saved) {
         if (value === null) node.removeAttribute(name)
         else node.setAttribute(name, value)
@@ -184,7 +185,7 @@ export function mountComposer() {
       if (restoreFocus && card.isConnected && !button.hidden) button.focus({ preventScroll: true })
     }
     function show() {
-      if (open || card.hasAttribute('popover') || typeof card.showPopover !== 'function') return
+      if (open || card.hasAttribute('popover')) return
       closeActive?.(false)
       native = card.getBoundingClientRect()
       open = true
@@ -286,8 +287,7 @@ export function mountComposer() {
 
   function reconcile() {
     for (const [card, entry] of entries) {
-      const current = card.querySelector('[data-composer-input]')
-      if (!card.isConnected || entry.editor !== current || !entry.button.isConnected) {
+      if (!entry.button.isConnected || entry.editor !== card.querySelector('[data-composer-input]')) {
         entry.release()
         entries.delete(card)
       } else {
@@ -296,8 +296,9 @@ export function mountComposer() {
       }
     }
     for (const card of document.querySelectorAll<HTMLElement>(cardSelector)) {
+      if (entries.has(card)) continue
       const editor = card.querySelector<HTMLElement>(editorSelector)
-      if (editor && !entries.has(card) && card.querySelector('[data-input-scroll]'))
+      if (editor && card.querySelector('[data-input-scroll]'))
         entries.set(card, attach(card, editor))
     }
   }

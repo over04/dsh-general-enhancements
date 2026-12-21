@@ -1,9 +1,8 @@
 /** Native Installed entry and a dialog that reconnects to the Host queue. */
 import type * as React from 'react'
-import {language, type zh} from './labels.js'
+import {language} from './labels.js'
 import {css} from './styles.js'
 import {upToDate} from './artwork.js'
-import {record} from './service.js'
 import type {Status} from './queue.js'
 import {dialogKey, type Item, type Task} from './batch-protocol.js'
 import {BulkClient, getStored, setStored} from './browser.js'
@@ -30,21 +29,11 @@ interface ModalProps {
 interface TagProps {tone?: 'info' | 'neutral' | 'success' | 'warning'; children?: React.ReactNode}
 interface TooltipProps {label: string; side?: 'bottom'; portal?: boolean; delayMs?: number; focusDelayMs?: number; children?: React.ReactNode}
 type Icon = React.ComponentType<{size?: number; 'aria-hidden'?: boolean}>
-interface Primitives {
+export interface Primitives {
   Button: React.ComponentType<ButtonProps>; Modal: React.ComponentType<ModalProps>; Tag: React.ComponentType<TagProps>
   Tooltip: React.ComponentType<TooltipProps>; IconDownloadOutlineRegular: Icon; IconChevronRightOutlineRegular: Icon
   IconRefreshOutlineRegular: Icon; IconCloseOutlineRegular: Icon; IconWarningOutlineRegular: Icon
   IconPluginPinwheelOutlineRegular: Icon; IconClockOutlineRegular: Icon; IconCheckCircleOutlineRegular: Icon; IconLoadingOutlineRegular: Icon
-}
-function isComponent(value: unknown): boolean {
-  return typeof value === 'function' || typeof record(value)?.$$typeof === 'symbol'
-}
-function primitives(raw: unknown): Primitives | undefined {
-  const value = record(raw)
-  if (value && ['Button','Modal','Tag','Tooltip','IconDownloadOutlineRegular','IconChevronRightOutlineRegular',
-    'IconRefreshOutlineRegular','IconCloseOutlineRegular','IconWarningOutlineRegular',
-    'IconPluginPinwheelOutlineRegular','IconClockOutlineRegular','IconCheckCircleOutlineRegular','IconLoadingOutlineRegular']
-    .every(key => isComponent(value[key]))) return value as unknown as Primitives
 }
 const tones: Partial<Record<Status, TagProps['tone']>> = {
   applied:'success', restart:'info', starting:'info', checking:'info', removing:'info', installing:'info', restoring:'info',
@@ -52,7 +41,7 @@ const tones: Partial<Record<Status, TagProps['tone']>> = {
 }
 interface SurfaceState {anchor: HTMLElement | null; visible: boolean}
 class Surface {
-  private state: SurfaceState = {anchor:null, visible:false}
+  private state: SurfaceState
   private readonly listeners = new Set<() => void>()
   constructor(private client: BulkClient) {
     this.state = {anchor:null,visible:getStored(dialogKey) === 'open'}
@@ -72,18 +61,16 @@ class Surface {
     const resume = getStored(dialogKey)==='background'
     setStored(dialogKey,'open')
     this.patch({visible:true})
-    this.client.monitor(true)
     const {view,tracking,pending,problem}=this.client.get()
-    if (pending) return
-    if (resume || tracking || view.phase==='running' || view.phase==='refreshing' || problem==='timeout' || problem==='connection') {
-      this.client.monitor(true,true)
-    } else this.client.preview()
+    const recover = resume || tracking || view.phase==='refreshing' || problem==='timeout' || problem==='connection'
+    this.client.monitor(true,!pending && recover)
+    if (!pending && !recover) this.client.preview()
   }
   hide = () => this.close(false)
   finish = () => this.close(true)
   private close(acknowledge: boolean) {
     const {view,tracking,write,problem}=this.client.get()
-    const keep = (view.phase==='done' && !acknowledge) || tracking || view.phase==='running' || view.phase==='refreshing' || write==='preview' ||
+    const keep = (view.phase==='done' && !acknowledge) || tracking || view.phase==='refreshing' || write==='preview' ||
       problem==='connection' || problem==='timeout'
     setStored(dialogKey,keep?'background':null)
     if (view.phase==='done' && !keep) this.client.forgetSelection()
@@ -97,9 +84,8 @@ function displayTitle(item: Pick<Item,'name'|'title'>): string {
   const locale = (document.documentElement.lang || navigator.language).toLowerCase()
   return title?.[locale] ?? title?.[locale.split('-')[0]] ?? title?.en ?? item.name
 }
-function settled(job: Task): boolean {
-  return !['queued','starting','checking','removing','installing','restoring'].includes(job.status)
-}
+const activeJob = (job: Task) => ['starting','checking','removing','installing','restoring'].includes(job.status)
+const settled = (job: Task) => job.status !== 'queued' && !activeJob(job)
 function controls(client: BulkClient, surface: Surface, react: UpdateReact, portal: Portal, ui: Primitives,
   detail: (name:string)=>void, hasDetail: ()=>boolean) {
   const {createElement:h, Fragment, useSyncExternalStore} = react
@@ -119,11 +105,11 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
     const warning=transient?t.reconnect:problem==='request'?(issue==='tab'?t.tab:t.request)
       :problem?t[problem]:view.message==='busy'?t.busy
       :!done&&!running&&!checking&&view.stale?t.changed:phase==='error'?t.error:undefined
-    const active=jobs.findIndex(job=>['starting','checking','removing','installing','restoring'].includes(job.status))
+    const active=jobs.findIndex(activeJob)
     const finished=jobs.filter(settled).length
     const current=active>=0?active+1:finished
     const progress=jobs.length?t.running+' '+current+'/'+jobs.length:t.running
-    const entry=running||tracking?progress:done&&getStored(dialogKey)==='background'?t.result:checking?t.refreshing:t.entry
+    const entry=tracking?progress:done&&getStored(dialogKey)==='background'?t.result:checking?t.refreshing:t.entry
     const toolbar=anchor&&portal(h(Tooltip,{label:t.title,side:'bottom',portal:true,delayMs:500,focusDelayMs:500},
       h(Button,{variant:'outline',size:'sm',icon:h(Download,{size:14}),
         'aria-label':entry,'aria-haspopup':'dialog','data-dsh-general-update-all':'',onClick:surface.show},
@@ -178,7 +164,7 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
     ].filter(Boolean).join(' · ')
     // Closing the modal always leaves the Host queue alone. Only show actions
     // here that change the selection, queue, or acknowledgement state.
-    const actions=running||tracking
+    const actions=tracking
       ? (canStop||stop)&&button(stop?t.stopping:t.stop,client.stop,stop||pending)
       :done?h(Fragment,null,incomplete>0&&button(t.again,()=>client.preview('force'),pending),
           button(t.done,surface.finish,false,'primary'))
@@ -208,18 +194,22 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
             row.previous&&h('small',null,t.previous+' '+row.previous),
             h(Tag,{tone:'warning'},row.reason==='conflict'?t.conflict:t.checkFailed)))))
     }
-    const check=view.checking
-    const waiting=checking||phase==='idle'||tracking&&!running
+    const waiting=checking || phase==='idle' || tracking
+    const job=jobs[active]
+    const label=job ? t[job.status]+' · '+displayTitle(job.item) : tracking ? t.running : t.connecting
+    const total=running ? jobs.length : view.checking?.total
+    const completedCount=running ? finished : view.checking?.completed ?? 0
     const title=done?t.result:t.title
     const refresh=!done&&!tracking&&!warning&&(ready||checking)&&h(Button,{className:'dge-force',size:'sm',
       icon:h(Refresh,{size:15,'aria-hidden':true}),variant:'ghost',disabled:pending||checking,
       onClick:()=>client.preview('force')},t.refresh)
-    const meter=(label:string,value?:number,total?:number)=>h('div',{className:'dge-updates-progress'},
-      h('div',{role:'status'},label,!!total&&h('span',null,(running?current:value)+' / '+total)),
-      h('div',{className:'dge-updates-meter'},
-        h('progress',{'aria-label':label,max:total||1,value:total?value:undefined}),
-        running&&active>=0&&h('span',{className:'dge-active-part','aria-hidden':true,
-          style:{insetInlineStart:(100*active/jobs.length)+'%',width:(100/jobs.length)+'%'}})))
+    const meter=!warning && waiting && h('div',{className:'dge-updates-progress'},
+      h('div',{role:'status'},h('span',{title:label},label),
+        !!total && h('span',null,completedCount+' / '+total)),
+      h('div',{className:'dge-updates-meter',role:'progressbar','aria-label':label,
+        'aria-valuemin':0,'aria-valuemax':total || undefined,'aria-valuenow':total ? completedCount : undefined},
+        h('span',{className:'dge-updates-fill',style:{width:(total ? 100*completedCount/total : 0)+'%'}}),
+        h('span',{className:'dge-updates-activity'})))
     return h(Fragment,null,toolbar,
       h(Modal,{open:true,headless:true,title,className:'dge-updates-modal',onClose:surface.hide},
         h('header',{className:'dge-updates-head'},
@@ -229,8 +219,7 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
             h(Close,{size:16,'aria-hidden':true}))),
         h('div',{'data-dsh-general-bulk-dialog':'',className:'dge-updates-body','aria-busy':checking||pending},
           warning&&notice(warning,undefined,done?undefined:transient?t.reconnectNow:t.retry),
-          !warning&&running&&meter(t.running,finished,jobs.length),
-          !warning&&!running&&waiting&&meter(t.connecting,check?.completed,check?.total),
+          meter,
           !warning&&done&&jobs.length>1&&h('p',{className:'dge-updates-summary',role:'status'},summary),
           jobs.length?h('ul',{className:'dge-updates-list'},...jobs.map(receipt))
             :items.length&&!tracking?h('ul',{className:'dge-updates-list'},...items.map(option))
@@ -243,7 +232,7 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
 }
 
 export function mountPluginUpdates(ctx: UpdateContext, loadReact: () => UpdateReact,
-  loadPortal: () => Portal, loadPrimitives: () => unknown): void {
+  loadPortal: () => Portal, loadPrimitives: () => Primitives): void {
   let openBundle: ((name:string)=>void)|undefined
   ctx.inject(['pluginNavigation'], scope => {
     scope.effect(() => {
@@ -255,8 +244,7 @@ export function mountPluginUpdates(ctx: UpdateContext, loadReact: () => UpdateRe
   ctx.inject(['slots'], scope => {
     let client: BulkClient, surface: Surface, Overlay: ReturnType<typeof controls>
     try {
-      const ui = primitives(loadPrimitives())
-      if (!ui) return
+      const ui = loadPrimitives()
       client = new BulkClient()
       surface = new Surface(client)
       Overlay = controls(client,surface,loadReact(),loadPortal(),ui,name=>{

@@ -10,15 +10,17 @@ export function visible(node: Element) {
     node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
 }
 
-export function activeConversations() {
+export function activeConversations(includeTransition = false) {
   const chats = new Map<string, Element>()
   if (document.hidden) return chats
+  const transitioning = new Map<string, Element>()
   for (const chat of document.querySelectorAll(chatSelector)) {
-    if (!visible(chat) || chat.matches('[data-content-phase]:not([data-content-phase="active"])')) continue
     const session = chat.getAttribute(chatKey)
-    if (session && !chats.has(session)) chats.set(session, chat)
+    if (!session || !visible(chat)) continue
+    const list = chat.matches('[data-content-phase]:not([data-content-phase="active"])') ? transitioning : chats
+    if (!list.has(session)) list.set(session,chat)
   }
-  return chats
+  return includeTransition && !chats.size ? transitioning : chats
 }
 
 export function inTranscript(node: Element, chat: Element) {

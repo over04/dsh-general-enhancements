@@ -20,7 +20,7 @@ const seat = '[data-dsh-general-interrupt-seat]'
 async function fixture(t, mode, html, api) {
   const browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? {executablePath:resolve(process.env.BROWSER_EXECUTABLE)} : {})
   t.after(() => browser.close())
-  const page = await browser.newPage(mode === 'mobile' ? devices['iPhone 13'] : {})
+  const page = await browser.newPage({...(mode === 'mobile' ? devices['iPhone 13'] : {}), locale:'en-US'})
   page.setDefaultTimeout(5000)
   await page.route(base + '/**', route => {
     const url = new URL(route.request().url())

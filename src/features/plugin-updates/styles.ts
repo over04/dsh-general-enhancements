@@ -43,19 +43,23 @@ export const css = `
 .dge-updates-modal .dge-updates-row [data-tone=success]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 62%,var(--dsw-alias-label-primary))}
 .dge-updates-summary{margin:10px 0 4px;font-size:13px;font-weight:500;overflow-wrap:anywhere}
 .dge-updates-progress{position:sticky;top:-6px;background:var(--dsw-alias-bg-layer-2);font-size:14px;padding:12px 0;z-index:1}
-.dge-updates-progress>div{display:flex;justify-content:space-between;gap:8px;font-weight:550}
-.dge-updates-progress [role=status] span{font-variant-numeric:tabular-nums;color:var(--dge-muted)}
+.dge-updates-progress [role=status]{display:flex;align-items:baseline;justify-content:space-between;gap:14px;font-weight:550}
+.dge-updates-progress [role=status] span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dge-updates-progress [role=status] span+span{flex:none;font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--dge-muted)}
 .dge-task-icon{flex:none;display:grid;place-items:center;background:color-mix(in srgb,currentColor 10%,transparent);width:32px;height:32px;border-radius:50%;color:var(--dge-muted)}
 .dge-task-icon[data-tone=info]{color:var(--dge-accent)}
 @keyframes dge-updates-spin{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:no-preference){.dge-task-icon[data-tone=info] svg,.dge-force:disabled svg{animation:dge-updates-spin 1.5s linear infinite}}
-.dge-updates-meter{position:relative;overflow:hidden;border-radius:6px;margin-top:10px}
-.dge-active-part{position:absolute;inset-block:0;background:repeating-linear-gradient(120deg,var(--dge-accent) 0 5px,transparent 5px 8px);opacity:.64}
-.dge-updates-progress progress{display:block;width:100%;height:6px;accent-color:var(--dge-accent)}
-.dge-updates-progress progress[value]{appearance:none;border:0;background:var(--dge-line);border-radius:6px;overflow:hidden}
-.dge-updates-progress progress::-webkit-progress-bar{background:transparent}
-.dge-updates-progress progress::-webkit-progress-value{background:var(--dge-accent);border-radius:6px}
-.dge-updates-progress progress::-moz-progress-bar{background:var(--dge-accent);border-radius:6px}
+.dge-updates-meter{display:flex;height:5px;margin-top:10px;contain:strict;overflow:hidden;border-radius:5px;background:var(--dge-line)}
+.dge-updates-fill{background:var(--dge-accent);border-radius:inherit}
+.dge-updates-activity{flex:1;overflow:hidden}
+.dge-updates-activity::after{content:'';display:block;width:42%;height:100%;border-radius:5px;
+  background:linear-gradient(90deg,transparent,var(--dge-accent),transparent);opacity:.75}
+@keyframes dge-updates-sweep{from{transform:translateX(-100%)}to{transform:translateX(240%)}}
+@media(prefers-reduced-motion:no-preference){
+  .dge-updates-fill{transition:width .55s cubic-bezier(.22,.61,.36,1)}
+  .dge-updates-activity::after{animation:dge-updates-sweep 1.65s ease-in-out infinite}
+}
 .dge-updates-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:14px;padding:24px 0 30px;font-size:15px;font-weight:550}
 .dge-updates-empty svg{width:122px;height:auto}
 .dge-updates-notice{display:flex;align-items:center;gap:10px;margin:12px 0 6px;padding:13px 14px;

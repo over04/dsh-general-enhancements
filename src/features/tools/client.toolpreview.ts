@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
 
     function isDshPreviewText(part: unknown): part is DshPreviewText {
       return typeof part === 'object' && part !== null && 'type' in part && part.type === 'text'
-        && 'text' in part && typeof part.text === 'string'
+        && 'text' in part && typeof part.text === 'string' && part.text.length > 0
     }
 
     function clean(text: string) {
@@ -47,7 +47,6 @@ window.__ModuleLoader__.load({
       let stderrDiagnostic: string | undefined
       let inStderr = false
       for (const part of failed ? content : [...content].reverse()) {
-        if (part?.type !== 'text' || typeof part.text !== 'string') continue
         const body = clean(excerpt(part.text, !failed))
         const source = body.split('\n')
         if (!failed) source.reverse()
@@ -83,8 +82,7 @@ window.__ModuleLoader__.load({
     function ingest(results: Map<string, DshPreviewResult>, entries: readonly DshToolEventEntry[]) {
       let changed = false
       for (const { event } of entries) {
-        const data = event?.data
-        if (!data) continue
+        const {data} = event
         let key: string | undefined, content: unknown, failed: boolean
         if (event.type === 'tool/result') {
           key = data.message?.source?.callId
@@ -97,12 +95,12 @@ window.__ModuleLoader__.load({
         } else continue
         if (key == null) continue
         changed = true
-        const parts = Array.isArray(content) ? content.filter((part: unknown): part is DshPreviewText => isDshPreviewText(part) && !!part.text) : []
+        const parts = Array.isArray(content) ? content.filter(isDshPreviewText) : []
         // Structured errors are native result data, not arguments or presentation text.
-        if (failed && !parts.length && typeof data.error?.reason === 'string' && data.error.reason)
+        if (failed && !parts.length && data.error?.reason)
           parts.push({ type: 'text', text: data.error.reason })
-        if (parts.length) results.set(String(key), { parts, failed, variants: new Map() })
-        else results.delete(String(key))
+        if (parts.length) results.set(key, { parts, failed, variants: new Map() })
+        else results.delete(key)
       }
       return changed
     }

@@ -1,4 +1,4 @@
-/** Narrow the public DSH Remote replies used by the update tab. */
+/** Narrow the DSH Host results used by the update dialog. */
 export type Registry = string | null
 export type LocalizedTitle = string | Readonly<Record<string, string>>
 export interface Bundle {
@@ -6,7 +6,7 @@ export interface Bundle {
   official: boolean; update?: 'registry' | 'git'
 }
 interface Version {
-  version: string; bundle: boolean; deprecated: boolean; incompatible: boolean
+  version: string; bundle: boolean; deprecated?: string; incompatible?: unknown
 }
 interface Versions { installed: string; registry: Registry; versions: Version[]; omitted: number }
 export interface Index { url: string }
@@ -27,8 +27,6 @@ export interface Candidate {
   name: string; title?: LocalizedTitle; from: string; to: string; source?: string; enabled: boolean
   kind: 'registry' | 'git'; registry?: Registry; spec?: string; index?: string
 }
-interface Fn { (...args: unknown[]): Promise<unknown> }
-type Mode = 'remote' | 'host'
 interface HostOptions { force: boolean; offset: number; fetchedAt?: number }
 export interface Manager {
   bundles(): Promise<Bundle[]>
@@ -42,39 +40,6 @@ export interface Market {
 export function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
-function object(value: unknown): Record<string, unknown> {
-  const result = record(value)
-  if (!result) throw Error('invalid-response')
-  return result
-}
-function string(value: unknown): string {
-  if (typeof value !== 'string' || !value) throw Error('invalid-response')
-  return value
-}
-function optionalString(value: unknown): string | undefined { return value === undefined ? undefined : string(value) }
-function boolean(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw Error('invalid-response')
-  return value
-}
-function count(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw Error('invalid-response')
-  return value
-}
-function list<T>(value: unknown, decode: (item: unknown) => T): T[] {
-  if (!Array.isArray(value)) throw Error('invalid-response')
-  return value.map(decode)
-}
-function fn(target: unknown, name: string, mode: Mode): Fn {
-  const method = object(target)[name]
-  if (typeof method !== 'function') throw Error('unavailable')
-  return async (...args) => {
-    const raw = await Reflect.apply(method,target,args)
-    if (mode === 'host') return raw
-    const answer = object(raw)
-    if (answer.ok !== true) throw Error('remote-refused')
-    return answer.value
-  }
-}
 function title(value: unknown): LocalizedTitle | undefined {
   if (typeof value === 'string') return value.trim() || undefined
   const translations = Object.entries(record(value) ?? {}).flatMap(([locale,text]) =>
@@ -87,86 +52,65 @@ export function localIcon(value: unknown): string | undefined {
   return typeof value === 'string' && value.length <= 32768 &&
     /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/i.test(value) ? value : undefined
 }
-function bundle(raw: unknown): Bundle {
-  const item = object(raw)
-  const meta=record(item.meta)
-  return { name: string(item.name), title:title(meta?.title),icon:localIcon(meta?.icon),
-    version:optionalString(item.version), source:optionalString(item.source),
-    installed: boolean(item.installed), enabled: boolean(item.enabled), official: boolean(item.official),
-    update: item.update === 'git' || item.update === 'registry' ? item.update : undefined }
+// These are in-process DSH services. Only translate fields the dialog uses.
+interface HostChange {
+  application: Application; changed: boolean; pendingBuilds?: unknown[]; error?: {code: string}
 }
-function listing(raw: unknown): Versions {
-  const item = object(raw)
-  if (item.status !== 'listed') throw Error('registry-refused')
-  return { installed: string(item.installed), registry: item.registry === null ? null : string(item.registry),
-    omitted: count(item.omitted), versions: list(item.versions, raw => {
-      const version = object(raw)
-      return { version: string(version.version), bundle: boolean(version.bundle),
-        deprecated: version.deprecated !== undefined, incompatible: version.incompatible !== undefined }
-    }) }
+interface HostBundle extends Bundle { meta?: {title?: unknown; icon?: unknown} }
+export interface PluginManager {
+  listBundles(): Promise<HostBundle[]>
+  listVersions(name: string, options: object): Promise<(Versions & {status:'listed'}) | {status:'refused'}>
+  updateBundle(name: string, version: string, options: object): Promise<{
+    from: string; to: string; step: Update['step']; result: HostChange; restore?: HostChange
+  }>
 }
-function change(raw: unknown): Change {
-  const item = object(raw)
-  const {application} = item
-  if (application !== 'applied' && application !== 'restart-required' && application !== 'overridden' &&
-      application !== 'failed' && application !== 'cancelled') throw Error('invalid-response')
-  const code = record(item.error)?.code
+export interface PluginMarket {
+  listIndexes(): Promise<Index[]>
+  search(url: string, options: object): Promise<{
+    fetchedAt: number; nextOffset: number | null
+    entries: Array<{name: string; installation: {installedVersion?: string}; versions: Array<{
+      version: string; install: {spec: string}; update: boolean; compatibility: {compatible: boolean}
+    }>}>
+  }>
+}
+
+function change({application,changed,error,pendingBuilds}: HostChange): Change {
+  const code = error?.code
   const failure = code === 'incompatible-version' || code === 'unsupported-platform' ? 'compatibility'
     : code === 'invalid-spec' || code === 'unexpected-package' || code === 'not-bundle' ? 'source'
     : code === 'bundle-in-use' || code === 'stop-profile' ? 'in-use'
     : code ? 'operation' : undefined
-  return { application, failure, changed: boolean(item.changed),
-    pendingBuilds: Array.isArray(item.pendingBuilds) && item.pendingBuilds.length > 0 }
+  return {application,changed,failure,pendingBuilds:!!pendingBuilds?.length}
 }
-function update(raw: unknown): Update {
-  const item = object(raw)
-  if (typeof item.from !== 'string' || (item.step !== 'check' && item.step !== 'remove' && item.step !== 'install'))
-    throw Error('invalid-response')
-  return { from: item.from, to: string(item.to), step: item.step, result: change(item.result),
-    restore: item.restore === undefined ? undefined : change(item.restore) }
-}
-export function bindManager(raw: unknown, mode: Mode = 'remote'): Manager {
-  const bundles = fn(raw, 'listBundles',mode), versions = fn(raw, 'listVersions',mode), apply = fn(raw, 'updateBundle',mode)
-  let useOptions: boolean | undefined
+export function bindManager(manager: PluginManager): Manager {
   return {
-    bundles: async () => {
-      if (useOptions !== undefined) return list(await bundles(...(useOptions ? [{}] : [])), bundle)
-      // RC.5 has a zero-argument RPC. RC.4's strict boundary expects the
-      // empty options record from its own UI. Only this idempotent read probes.
-      try {
-        const result = list(await bundles(), bundle)
-        useOptions = false
-        return result
-      } catch {
-        const result = list(await bundles({}), bundle)
-        useOptions = true
-        return result
-      }
+    bundles: async () => (await manager.listBundles()).map(({meta,...bundle}) =>
+      ({...bundle,title:title(meta?.title),icon:localIcon(meta?.icon)})),
+    async versions(name) {
+      const listing = await manager.listVersions(name,{})
+      if (listing.status !== 'listed') throw Error('registry-refused')
+      return listing
     },
-    versions: async name => listing(await versions(name, {})),
-    update: async (item, requestId) => update(await apply(item.name, item.to, {
-      requestId, ...(item.kind === 'git' ? {spec: item.spec} : {registry: item.registry}),
-    })),
+    async update(item,requestId) {
+      const {from,to,step,result,restore} = await manager.updateBundle(item.name,item.to,{
+        requestId, ...(item.kind === 'git' ? {spec:item.spec} : {registry:item.registry}),
+      })
+      return {from,to,step,result:change(result),restore:restore && change(restore)}
+    },
   }
 }
-export function bindMarket(raw: unknown, mode: Mode = 'remote'): Market {
-  const indexes = fn(raw, 'listIndexes',mode), search = fn(raw, 'search',mode)
+export function bindMarket(market: PluginMarket): Market {
   return {
-    indexes: async () => list(await indexes(), raw => ({url: string(object(raw).url)})),
-    page: async (url, {force, offset, fetchedAt}) => {
-      const answer = object(await search(url, { sort: {kind: 'index'}, limit: 100, offset,
-        ...(force ? {refresh: true} : {}), ...(fetchedAt !== undefined ? {fetchedAt} : {}) }))
-      return { fetchedAt: count(answer.fetchedAt),
-        nextOffset: answer.nextOffset === null ? null : count(answer.nextOffset),
-        entries: list(answer.entries, raw => {
-          const item = object(raw)
-          return { name: string(item.name), installed: optionalString(object(item.installation).installedVersion),
-            versions: list(item.versions, raw => {
-              const version = object(raw)
-              return { version: string(version.version), spec: string(object(version.install).spec),
-                update: boolean(version.update), compatible: boolean(object(version.compatibility).compatible) }
-            }) }
-        }) }
+    indexes: () => market.listIndexes(),
+    async page(url,{force,offset,fetchedAt}) {
+      const answer = await market.search(url,{sort:{kind:'index'},limit:100,offset,
+        ...(force ? {refresh:true} : {}), ...(fetchedAt !== undefined ? {fetchedAt} : {})})
+      const entries = answer.entries.map(({name,installation,versions}) => ({
+        name, installed:installation.installedVersion,
+        versions:versions.map(({version,install,update,compatibility}) =>
+          ({version,spec:install.spec,update,compatible:compatibility.compatible})),
+      }))
+      return {fetchedAt:answer.fetchedAt,nextOffset:answer.nextOffset,entries}
     },
   }
 }

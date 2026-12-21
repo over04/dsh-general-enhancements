@@ -133,7 +133,7 @@ window.__ModuleLoader__.load({
         function update() {
           const next = source.getSnapshot()
           if (snapshot === next) return
-          const consecutive = snapshot && Number.isSafeInteger(snapshot.revision) && snapshot.revision + 1 === next.revision
+          const consecutive = snapshot && snapshot.revision + 1 === next.revision
           let changed = false
           if (consecutive && next.change?.kind === 'append') {
             changed = indexCalls(input.calls, next.change.entries)
@@ -230,12 +230,13 @@ window.__ModuleLoader__.load({
               return root && describe(seat, root, null, calls)
             })
             for (const entries of runs(candidates)) {
-              if (entries[0]) desired.set(entries[0].seat, {entries, id})
+              desired.set(entries[0].seat, {entries, id})
             }
           }
         }
         for (const [anchor, group] of summaries) {
-          if (desired.get(anchor)?.id === group.session && desired.get(anchor)?.entries[0]?.id === group.entries[0]?.id) continue
+          const next = desired.get(anchor)
+          if (next?.id === group.session && next.entries[0].id === group.entries[0].id) continue
           group.button.remove()
           summaries.delete(anchor)
         }

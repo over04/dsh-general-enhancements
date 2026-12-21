@@ -53,8 +53,8 @@ export function mountSteeringDock(slots: SlotService, react: ReactApi) {
       const inbox = props.useProjection('inbox')
       const pending = props.useSession(state => state.pendingSubmissions)
       const seen = useRef(new Set<string>())
-      const {steers, projected, arrivals} = useMemo(() => {
-        const steers = (inbox?.['next-step'] ?? []).filter(message => message?.source?.kind === 'user')
+      const {ids, projected, arrivals} = useMemo(() => {
+        const steers = (inbox?.['next-step'] ?? []).filter(message => message.source?.kind === 'user')
         const turns = inbox?.['next-turn'] ?? []
         const ids = new Set(steers.map(message => message.id))
         // A steer is promoted ahead of the next-turn FIFO without changing
@@ -63,7 +63,7 @@ export function mountSteeringDock(slots: SlotService, react: ReactApi) {
           'next-turn': [...steers, ...turns.filter(item => !ids.has(item.id))],
         } : inbox
         const arrivals = new Set(steers.map(message => message.source?.rpcId).filter((rpcId): rpcId is string => !!rpcId))
-        return {steers, projected, arrivals}
+        return {ids, projected, arrivals}
       }, [inbox])
       const echoes = useMemo(() => pending.some(item => item.placement === 'steering')
         ? pending.flatMap(item => {
@@ -92,7 +92,7 @@ export function mountSteeringDock(slots: SlotService, react: ReactApi) {
           state.pendingSubmissions === pending && echoes !== pending ? {...state, pendingSubmissions:echoes} : state,
         ), ...args),
       })
-      const steerIds = new Set(steers.map(item => item.id))
+      const steerIds = new Set(ids)
       for (const item of pending) if (item.placement === 'steering') steerIds.add(item.requestId)
       const steerAction = props.t('queue.steer')
       const label = (document.documentElement.lang || navigator.language).startsWith('zh') ? '插话' : 'Steer'
@@ -126,14 +126,14 @@ export function mountSteeringDock(slots: SlotService, react: ReactApi) {
     let stopped = false
     function bind() {
       if (stopped) return
-      const next = slots.entries(slot).find(entry => entry.options?.id === 'queue' &&
-        entry.options?.priority !== -50 && typeof entry.component === 'function' && !entry.children)
+      const next = slots.entries(slot).find(entry => entry.options.id === 'queue' &&
+        entry.options.priority !== -50 && typeof entry.component === 'function' && !entry.children)
       if (next === native) return
       remove?.()
       remove = undefined
       native = next
       // Do not supersede another plugin that intentionally owns the cell.
-      if (!native?.component || slots.entriesOfSlot(slot).find(entry => entry.options?.id === 'queue') !== native) return
+      if (!native?.component || slots.entriesOfSlot(slot).find(entry => entry.options.id === 'queue') !== native) return
       remove = slots.register({name:slot, id:'queue', order:native.options.order,
         priority:-50, locale:native.locale, inject:native.inject}, wrapQueue(native.component))
     }
