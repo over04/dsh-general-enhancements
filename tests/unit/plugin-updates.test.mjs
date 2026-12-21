@@ -376,13 +376,8 @@ test('native document uses the same source key and revalidates only explicit HTT
   try {
     assert.notEqual(service.document,original)
     assert.deepEqual(await service.document(raw,false,42),{url:raw,refresh:false,fetchedAt:42})
-    let allow; const ordinary = new Promise(resolve => {allow = resolve})
-    pending.set(raw,ordinary)
-    ordinary.finally(() => pending.delete(raw))
     const forced = service.document(raw,true)
     assert.equal(globalThis.fetch,mock)
-    assert.equal(wire.length,1)
-    allow()
     assert.deepEqual(await forced,{url:raw,refresh:true,fetchedAt:undefined})
     assert.equal(globalThis.fetch,mock)
     await service.document(raw,true)
@@ -393,8 +388,12 @@ test('native document uses the same source key and revalidates only explicit HTT
     assert.ok(wire[1].seen.endsWith('/plugin-index/'+'a'.repeat(40)+'/dsh-index-dev.json'))
     assert.ok(wire[2].seen.endsWith('/plugin-index/'+'b'.repeat(40)+'/dsh-index-dev.json'))
     assert.equal(refs.length,2)
+    assert.notEqual(refs[0].seen,refs[1].seen)
     for (const request of refs) {
-      assert.equal(request.seen,'https://api.github.com/repos/over04/plugin-index/git/ref/heads/main')
+      const endpoint=new URL(request.seen)
+      assert.equal(endpoint.origin+endpoint.pathname,'https://api.github.com/repos/over04/plugin-index/git/ref/heads/main')
+      assert.ok(endpoint.searchParams.get('__dsh_index_refresh'))
+      assert.equal(request.init.cache,'no-store')
       assert.equal(request.init.credentials,'omit')
       assert.equal(request.init.redirect,'error')
       assert.equal(request.init.headers['cache-control'],'no-cache')
@@ -402,6 +401,7 @@ test('native document uses the same source key and revalidates only explicit HTT
     assert.equal(wire[3].seen,raw+'?tag=kept')
     for (const request of wire.slice(1,4)) {
       assert.equal(request.init.signal,signal)
+      assert.equal(request.init.cache,'no-store')
       assert.equal(request.init.redirect,'error')
       assert.equal(request.init.headers.get('cache-control'),'no-cache')
       assert.equal(request.init.headers.get('pragma'),'no-cache')
@@ -412,6 +412,97 @@ test('native document uses the same source key and revalidates only explicit HTT
     globalThis.fetch = systemFetch
   }
   assert.equal(service.document,original)
+})
+
+test('Discover replaces the whole index immediately, even when earlier reads finish out of order', async () => {
+  const url='https://example.test/index.json', other='https://example.test/other.json'
+  const requests=[]
+  const service={
+    cache:new Map([[other,'untouched']]), pending:new Map(), errors:new Map(), search(){},
+    fetchIndex(){
+      return new Promise((resolve,reject)=>requests.push({resolve,reject}))
+    },
+    // Match DSH's native fetchShared, including the unconditional pending cleanup.
+    async document(key,refresh){
+      if (!refresh && this.cache.has(key)) return this.cache.get(key)
+      if (!this.pending.has(key)) {
+        this.pending.set(key,this.fetchIndex(key).then(value=>{
+          this.cache.set(key,value)
+          this.errors.delete(key)
+          return value
+        },error=>{
+          this.errors.set(key,error.message)
+          throw error
+        }).finally(()=>this.pending.delete(key)))
+      }
+      return this.pending.get(key)
+    },
+  }
+  let invalidations=0
+  const dispose=enableDiscoverRevalidation(service,()=>invalidations++)
+  try {
+    const initial=service.document(url,false)
+    const secondWindow=service.document(url,false)
+    const first=service.document(url,true)
+    assert.equal(requests.length,2,'refresh starts without waiting for the ordinary request')
+    requests[1].resolve(['one','removed'])
+    await first
+    assert.deepEqual(await initial,['one','removed'])
+    assert.deepEqual(await secondWindow,['one','removed'])
+    requests[0].resolve(['outdated'])
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(await service.document(url,false),['one','removed'])
+
+    const slow=service.document(url,true)
+    assert.equal(service.cache.has(url),false)
+    const latest=service.document(url,true)
+    assert.equal(requests.length,4)
+    requests[2].reject(Error('late failure'))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(service.errors.has(url),false)
+    const joined=service.document(url,false)
+    assert.equal(requests.length,4,'older cleanup cannot remove the newest pending request')
+    requests[3].resolve(['two'])
+    assert.deepEqual(await latest,['two'])
+    assert.deepEqual(await slow,['two'])
+    assert.deepEqual(await joined,['two'])
+    assert.deepEqual(service.cache.get(url),['two'])
+
+    const failed=service.document(url,true)
+    requests[4].reject(Error('bad index'))
+    await assert.rejects(failed,/bad index/)
+    assert.equal(service.cache.has(url),false,'failure must not restore a reusable old document')
+    assert.equal(invalidations,4)
+    assert.equal(service.cache.get(other),'untouched')
+    const next=service.document(url,false)
+    requests[5].resolve(['recovered'])
+    assert.deepEqual(await next,['recovered'])
+  } finally { dispose() }
+})
+
+test('a native read started before plugin activation cannot overwrite the first refresh', async () => {
+  const url='https://example.test/index.json'
+  const cache=new Map(), pending=new Map()
+  let finish
+  const previous=new Promise(resolve=>{finish=resolve})
+    .then(()=>cache.set(url,'old')).finally(()=>pending.delete(url))
+  pending.set(url,previous)
+  const service={
+    cache,pending,search(){},fetchIndex(){},
+    async document(key) {
+      assert.equal(cache.has(key),false)
+      cache.set(key,'new')
+      return 'new'
+    },
+  }
+  const dispose=enableDiscoverRevalidation(service)
+  try {
+    const fresh=service.document(url,true)
+    finish()
+    assert.equal(await fresh,'new')
+    await previous
+    assert.equal(cache.get(url),'new')
+  } finally { dispose() }
 })
 
 test('reports the exact non-mutating HTTP 400 reasons for a broken or mismatched request', async () => {
@@ -546,6 +637,7 @@ test('RC.4 uses only the current market transport and keeps native body checks a
     assert.equal(published,1)
     assert.equal(seen.length,1)
     assert.equal(seen[0][1].headers['cache-control'],'no-cache')
+    assert.equal(seen[0][1].cache,'no-store')
     assert.equal(globalThis.fetch,mock)
   }finally{release();globalThis.fetch=prior}
   assert.equal(service.fetchIndexBody,original)

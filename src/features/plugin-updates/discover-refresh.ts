@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {record} from './service.js'
 
 const freshKey = '__dsh_index_refresh'
-type ReadDocument = (this: unknown, url: string, refresh: boolean, fetchedAt?: number) => Promise<unknown>
+type ReadDocument = (this: object, url: string, refresh: boolean, fetchedAt?: number) => Promise<unknown>
 type Fetch = typeof globalThis.fetch
 
 function httpAddress(source: unknown): URL | undefined {
@@ -15,9 +15,7 @@ function httpAddress(source: unknown): URL | undefined {
   } catch { /* Let the native service reject malformed or unsupported URLs. */ }
 }
 export function upstreamRefreshURL(source: URL, nonce: string): string {
-  // Raw GitHub ignores this query for content, but caches each address
-  // separately. Never rewrite an existing query (which may be signed) or a
-  // third-party URL. Native DSH still uses source for its cache and parsing.
+  // Vary public Raw requests only. Keep signed queries and third-party URLs intact.
   if (source.origin !== 'https://raw.githubusercontent.com' || source.search ||
       source.pathname.split('/').slice(1).filter(Boolean).length < 4) return source.href
   const target = new URL(source)
@@ -65,7 +63,8 @@ async function freshIndexURL(source: URL, fetcher: Fetch, lifetime: AbortSignal)
   if (branch) {
     try {
       const signal = AbortSignal.any([lifetime,AbortSignal.timeout(2500)])
-      const response = await fetcher(branch.endpoint,{signal,redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
+      branch.endpoint.searchParams.set(freshKey,randomUUID())
+      const response = await fetcher(branch.endpoint,{signal,cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
         headers:{accept:'application/json','cache-control':'no-cache',pragma:'no-cache'}})
       const answer = record(await smallJSON(response))
       const object = record(answer?.object)
@@ -87,7 +86,7 @@ function revalidateDuring<T>(url: URL, read: () => T): T {
     if (headers.get('accept') !== 'application/json') return prior(input,init)
     headers.set('cache-control','no-cache')
     headers.set('pragma','no-cache')
-    return freshIndexURL(url,prior,init.signal).then(address => prior(address,{...init,headers}))
+    return freshIndexURL(url,prior,init.signal).then(address => prior(address,{...init,cache:'no-store',headers}))
   }
   // Legacy 0.2 has no separate HTTP reader. Its fetch starts in the same synchronous
   // call stack as document(). Restore before any promise settles, including
@@ -96,73 +95,97 @@ function revalidateDuring<T>(url: URL, read: () => T): T {
   try { return read() } finally { if (globalThis.fetch === fresh) globalThis.fetch = prior }
 }
 
-// RC.4 separates transport from native parsing and size checks. Scope the
-// override to this service and the async call chain of a forced HTTP read.
+// Scope the HTTP override to this read. DSH still checks the configured URL,
+// enforces the size limit, parses the document and creates the search index.
 type Failure = (message:string, cause?:unknown)=>Error
-function installReader(market:Record<string,unknown>, force:AsyncLocalStorage<string>): (()=>void)|undefined {
-  const original=market.fetchIndexBody, consume=market.readBody
-  if (typeof original!=='function'||typeof consume!=='function') return
-  const old=Object.getOwnPropertyDescriptor(market,'fetchIndexBody')
-  const body=async function(this:unknown,url:string,signal:AbortSignal,failed:Failure) {
-    if (force.getStore()!==url) return Reflect.apply(original,this,[url,signal,failed])
+function readFresh(reader:Record<string,unknown>, source:URL, native:()=>Promise<unknown>) {
+  const consume=reader.readBody
+  if (typeof reader.fetchIndexBody!=='function' || typeof consume!=='function') return revalidateDuring(source,native)
+  reader.fetchIndexBody=async (url:string,signal:AbortSignal,failed:Failure) => {
     let response: Response
     try {
       const address=await freshIndexURL(new URL(url),fetch,signal)
-      response=await fetch(address,{signal,redirect:'error',headers:{accept:'application/json',
+      response=await fetch(address,{signal,cache:'no-store',redirect:'error',headers:{accept:'application/json',
         'cache-control':'no-cache',pragma:'no-cache'}})
     } catch (err) { throw failed('Index request failed',err) }
     if (!response.ok) {
       await response.body?.cancel()
       throw failed('HTTP '+response.status)
     }
-    return Reflect.apply(consume,this,[response,failed])
+    return Reflect.apply(consume,reader,[response,failed])
   }
-  try { Object.defineProperty(market,'fetchIndexBody',{configurable:true,writable:true,value:body}) }
-  catch { return }
-  return () => {
-    if (Object.getOwnPropertyDescriptor(market,'fetchIndexBody')?.value!==body) return
-    if (old) Object.defineProperty(market,'fetchIndexBody',old)
-    else Reflect.deleteProperty(market,'fetchIndexBody')
-  }
+  return native()
 }
 
 const batchRead=new AsyncLocalStorage<boolean>()
 export function readingPlan<T>(read:()=>T):T { return batchRead.run(true,read) }
+
+interface IndexRead {
+  reader: Record<string,unknown>
+  result: Promise<unknown>
+  replace: (next: Promise<unknown>) => void
+}
 
 export function enableDiscoverRevalidation(service: unknown,onRefresh?:()=>void): () => void {
   const market = record(service)
   const original = market?.document as ReadDocument | undefined
   if (!market || typeof original !== 'function' || typeof market.search !== 'function' ||
       typeof market.fetchIndex !== 'function' || !(market.pending instanceof Map)) return () => {}
-  const force = new AsyncLocalStorage<string>()
-  const restoreReader = installReader(market,force)
   const old = Object.getOwnPropertyDescriptor(market,'document')
   const pending = market.pending as Map<string,Promise<unknown>>
+  const cache = market.cache instanceof Map ? market.cache : undefined
+  const configured = market.configured
+  const readers = new WeakMap<Promise<unknown>,IndexRead>()
   let active = true
   const read: ReadDocument = async function(url,refresh,fetchedAt) {
-    const native=()=>original.call(this,url,refresh,fetchedAt)
-    if (!active || !refresh) return native()
-    const address = httpAddress(url)
-    const external=!batchRead.getStore()
-    let result
-    if (!address || address.href!==url) result = await native()
-    else {
-      // An ordinary read already in flight must finish before revalidation.
-      const inFlight = pending.get(url)
-      if (inFlight) await inFlight.catch(() => {})
-      if (!active) return native()
-      result = await (restoreReader ? force.run(url,native) : revalidateDuring(address,native))
+    let previous = pending.get(url)
+    const originalRead = () => original.call(this,url,refresh,fetchedAt)
+    if (!active || ((refresh || previous) && typeof configured === 'function' && !configured.call(this,url))) return originalRead()
+    let older = previous && readers.get(previous)
+    if (!refresh && previous) return older?.result ?? originalRead()
+
+    // Native fetchShared writes through its receiver on success, failure and
+    // finally. Detach a superseded read so none of those writes touch its successor.
+    if (refresh) {
+      // A read already running when the plugin was enabled has no isolated
+      // receiver. Let that one finish before dropping its result.
+      if (previous && !older) {
+        await previous.catch(() => {})
+        if (!active) return originalRead()
+        previous = pending.get(url)
+        older = previous && readers.get(previous)
+      }
+      if (older) {
+        older.reader.cache = new Map()
+        older.reader.errors = new Map()
+        older.reader.pending = new Map()
+      }
+      pending.delete(url)
+      cache?.delete(url)
+      if (!batchRead.getStore()) onRefresh?.()
     }
-    if (active && external) onRefresh?.()
+    const reader: Record<string,unknown> = Object.create(this)
+    const native = () => original.call(reader,url,refresh,fetchedAt)
+    const address = refresh && httpAddress(url)
+    const request = address && address.href===url ? readFresh(reader,address,native) : native()
+    const started = pending.get(url)
+    if (!started) return request
+    // Redirect waiting windows to the latest refresh, even if the old server
+    // response is slow or fails. Keep handling the abandoned request's rejection.
+    let replace!: IndexRead['replace']
+    const result = new Promise<unknown>((resolve,reject) => {
+      replace = resolve
+      request.then(resolve,reject)
+    })
+    readers.set(started,{reader,result,replace})
+    older?.replace(result)
     return result
   }
   try {
     Object.defineProperty(market,'document',{configurable:true,writable:true,value:read})
-  } catch { restoreReader?.(); return () => {} }
+  } catch { return () => {} }
   return () => {
     active = false
-    restoreReader?.()
-    force.disable()
     if (Object.getOwnPropertyDescriptor(market,'document')?.value !== read) return
     if (old) Object.defineProperty(market,'document',old)
     else Reflect.deleteProperty(market,'document')
