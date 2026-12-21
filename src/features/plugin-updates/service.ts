@@ -1,7 +1,8 @@
 /** Narrow the public DSH Remote replies used by the update tab. */
 export type Registry = string | null
+export type LocalizedTitle = string | Readonly<Record<string, string>>
 export interface Bundle {
-  name: string; version?: string; source?: string; installed: boolean; enabled: boolean
+  name: string; title?: LocalizedTitle; version?: string; source?: string; installed: boolean; enabled: boolean
   official: boolean; update?: 'registry' | 'git'
 }
 interface Version {
@@ -21,7 +22,7 @@ interface Update {
   from: string; to: string; step: 'check' | 'remove' | 'install'; result: Change; restore?: Change
 }
 export interface Candidate {
-  name: string; from: string; to: string; source?: string; enabled: boolean
+  name: string; title?: LocalizedTitle; from: string; to: string; source?: string; enabled: boolean
   kind: 'registry' | 'git'; registry?: Registry; spec?: string; index?: string
 }
 interface Fn { (...args: unknown[]): Promise<unknown> }
@@ -69,9 +70,16 @@ function fn(target: unknown, name: string): Fn {
     return answer.value
   }
 }
+function title(value: unknown): LocalizedTitle | undefined {
+  if (typeof value === 'string') return value.trim() || undefined
+  const translations = Object.entries(record(value) ?? {}).flatMap(([locale,text]) =>
+    typeof text === 'string' && text.trim() ? [[locale.toLowerCase(),text] as const] : [])
+  return translations.length ? Object.fromEntries(translations) : undefined
+}
 function bundle(raw: unknown): Bundle {
   const item = object(raw)
-  return { name: string(item.name), version: optionalString(item.version), source: optionalString(item.source),
+  return { name: string(item.name), title:title(record(item.meta)?.title),
+    version:optionalString(item.version), source:optionalString(item.source),
     installed: boolean(item.installed), enabled: boolean(item.enabled), official: boolean(item.official),
     update: item.update === 'git' || item.update === 'registry' ? item.update : undefined }
 }

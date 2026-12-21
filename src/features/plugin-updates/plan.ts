@@ -80,7 +80,7 @@ export async function makePlan(manager: Manager, market: Market | undefined): Pr
   const baseRow = (bundle: Bundle): Row => ({name: bundle.name, version: bundle.version})
   const show = (bundle: Bundle, reason: Skip): Row => ({...baseRow(bundle), reason})
   const baseCandidate = (bundle: Bundle, from: string, to: string) => ({
-    name: bundle.name, from, to, enabled: bundle.enabled, source: bundle.source,
+    name: bundle.name, title:bundle.title, from, to, enabled: bundle.enabled, source: bundle.source,
   })
   const rows = await bounded(bundles, 3, async (bundle): Promise<Row> => {
     const from = bundle.version

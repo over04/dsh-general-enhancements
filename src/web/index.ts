@@ -2,11 +2,12 @@ import {mountComposer} from '../features/composer/web.js'
 import {mountPageRefresh} from '../features/page-refresh/web.js'
 import {mountModelMetrics} from '../features/model-metrics/web.js'
 import {mountInterruptControls} from '../features/tools/interrupt-web.js'
-import {mountPluginUpdates, type UpdateContext, type UpdateReact} from '../features/plugin-updates/web.js'
+import {mountPluginUpdates, type UpdateContext, type UpdateReact, type Portal} from '../features/plugin-updates/web.js'
 import {mountSteeringDock, type SlotService, type ReactApi} from '../features/steering-dock/web.js'
 declare global {
   interface DshBrowserModules {
     react: ReactApi & UpdateReact
+    'react-dom': {createPortal: Portal}
     '@deepseek-ai/dsh-client-ui-primitives': unknown
     '@deepseek-ai/dsh-client-ui-primitives/client': unknown
   }
@@ -25,7 +26,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-general-enhancements',
   factory(require) {
     return { apply(ctx: PluginContext) {
-      mountPluginUpdates(ctx, () => require('react'), () => {
+      mountPluginUpdates(ctx, () => require('react'), () => require('react-dom').createPortal, () => {
         try { return require('@deepseek-ai/dsh-client-ui-primitives') }
         catch { return require('@deepseek-ai/dsh-client-ui-primitives/client') }
       })

@@ -1,4 +1,4 @@
-/** Exercise the actual DSH Plugins page and Host refresh RPC without sending any chat. */
+/** Compare and exercise the stock Installed/Discover surfaces against DSH Web, without model requests. */
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {spawn} from 'node:child_process'
@@ -30,35 +30,38 @@ async function urlOf(server) {
   }
   throw Error('DSH Web did not announce an address: ' + server.diagnostics())
 }
-async function openUpdates(page, url) {
-  await page.goto(url, {waitUntil:'domcontentloaded'})
-  const pluginPanel = page.getByRole('button', {name:'Plugins', exact:true}).or(page.getByText('Plugins',{exact:true})).first()
+async function openPlugins(page, url) {
+  await page.goto(url,{waitUntil:'domcontentloaded'})
+  const panel = page.getByRole('button',{name:'Plugins',exact:true}).or(page.getByText('Plugins',{exact:true})).first()
   const onboarding = page.getByRole('button',{name:'Continue',exact:true})
   const menu = page.getByRole('button',{name:/sidebar|workspaces/i}).filter({visible:true}).first()
-  await onboarding.or(pluginPanel).or(menu).filter({visible:true}).first().waitFor({timeout:7000})
+  await onboarding.or(panel).or(menu).filter({visible:true}).first().waitFor({timeout:8500})
   if (await onboarding.isVisible()) await onboarding.click()
-  if (!await pluginPanel.isVisible() && await menu.isVisible()) await menu.click()
-  // On startup the native preview notice can mount just after the sidebar.
-  try { await pluginPanel.click({timeout:2800}) }
+  if (!await panel.isVisible() && await menu.isVisible()) await menu.click()
+  try { await panel.click({timeout:3200}) }
   catch (error) {
     if (!await onboarding.isVisible()) throw error
     await onboarding.click()
-    if (!await pluginPanel.isVisible() && await menu.isVisible()) await menu.click()
-    await pluginPanel.click()
+    if (!await panel.isVisible() && await menu.isVisible()) await menu.click()
+    await panel.click()
   }
-  const updates = page.getByRole('tab',{name:'Updates', exact:true}).or(page.getByText('Updates',{exact:true})).first()
-  await updates.click()
-  return page.locator('[data-dsh-general-plugin-updates]')
+  await page.getByRole('tab',{name:'Installed',exact:true}).waitFor()
+  await page.locator('[data-plugin-toolbar] button[aria-haspopup="menu"]:enabled').waitFor({state:'attached',timeout:8000})
+}
+async function afterRequest(get, before) {
+  for (let i = 0; i < 66 && get() === before; i++) await new Promise(resolve => setTimeout(resolve,100))
+  assert.ok(get() > before, 'the original Discover Refresh must request its current source again')
 }
 
-test('installed DSH Web updates tab uses the Host index refresh on desktop and mobile', {timeout:110_000}, async () => {
+test('original Discover Refresh and native-style batch update controls on DSH Web', {timeout:110_000}, async () => {
   const reused = process.env.DSH_UPDATES_TEST_FIXTURE
   const fixture = reused ? resolve(reused) : await mkdtemp(join(tmpdir(),'dsh-updates-webkit-'))
   const home = join(fixture,'dsh')
   const patch = join(fixture,'updates.patch.yml')
   const workspace = join(fixture,'workspace')
   const documents = join(fixture,'documents')
-  const native = process.env.DSH_UPDATES_NATIVE === '1'
+  const stock = process.env.DSH_UPDATES_STOCK_ONLY === '1'
+  const native = !stock && process.env.DSH_UPDATES_NATIVE === '1'
   // The running Host locates pnpm's store from PNPM_HOME, not the add CLI flags.
   const store = native ? join(fixture,'pnpm','store') : process.env.DSH_TEST_STORE ?? join(fixture,'store')
   const env = { PATH:process.env.PATH, LANG:'C.UTF-8', HOME:fixture, DSH_HOME:home, PNPM_HOME:join(fixture,'pnpm'),
@@ -75,14 +78,19 @@ test('installed DSH Web updates tab uses the Host index refresh on desktop and m
     }
     served++
     res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(
-      JSON.stringify({format:1,title:{en:'Fixture custom index '+served},plugins:[]}))
+      JSON.stringify({format:1,title:{en:'Fixture index '+served},plugins:[
+        {name:'dge-preview-focus', title:{en:'Focus Cards'}, description:{en:'Pin your next actions above the conversation.'},
+          versions:[{version:'1.0.'+served,publishTimestamp:1760000000,source:{type:'npm'}}]},
+        {name:'dge-preview-theme', title:{en:'Workspace Themes'}, description:{en:'Choose a color scheme for each workspace.'},
+          versions:[{version:'0.4.2',publishTimestamp:1760000000,source:{type:'npm'}}]},
+      ]}))
   })
   await new Promise((done,fail) => {index.once('error',fail); index.listen(0,'127.0.0.1',done)})
   try {
     await mkdir(workspace,{recursive:true})
     await mkdir(documents,{recursive:true})
     if (screenshotDir) await mkdir(screenshotDir,{recursive:true})
-    if (!process.env.DSH_UPDATES_SKIP_INSTALL) {
+    if (!stock && !process.env.DSH_UPDATES_SKIP_INSTALL) {
       const install = run(['plugin','--profile','web','add',spec,'--store-dir',
         store],env,fixture)
       assert.equal(await install.exited,0,install.diagnostics())
@@ -130,42 +138,76 @@ test('installed DSH Web updates tab uses the Host index refresh on desktop and m
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       try {
-        const initial = await openUpdates(page,url)
-        await initial.waitFor()
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const before = served
-          await initial.getByRole('button',{name:'Force refresh',exact:true}).click()
-          await initial.getByRole('button',{name:'Force refresh',exact:true}).waitFor()
-          assert.ok(served > before,'each button click must fetch the installed custom index again')
-          assert.equal(await initial.getByText('Read failed',{exact:true}).count(),0,
-            'the official index response is valid; ' + server.diagnostics())
+        const shot = async name => {
+          if (screenshotDir) await page.screenshot({path:join(screenshotDir,mode+'-'+name+'.jpg'),type:'jpeg',quality:86,animations:'disabled'})
         }
+        await openPlugins(page,url)
+        await shot('installed')
+        assert.equal(await page.getByRole('tab',{name:'Updates',exact:true}).count(),0,'no extra tab')
+        if (!stock) {
+          const added = page.locator('[data-plugin-toolbar] button[aria-haspopup="menu"]')
+          if (await added.isVisible()) {
+            await added.click()
+            await page.getByText('Update all',{exact:true}).click()
+            await page.getByRole('dialog',{name:'Update plugins',exact:true}).waitFor()
+            await page.locator('[data-dsh-general-bulk-dialog][aria-busy="false"]').waitFor({timeout:9500})
+            await page.getByRole('button',{name:'Cancel',exact:true}).click()
+          }
+        }
+        await page.getByRole('tab',{name:'Discover',exact:true}).click()
+        const toolbar = page.locator('[data-discover-toolbar]')
+        await toolbar.waitFor()
+        const stockRefresh = toolbar.locator('button').filter({
+          has:page.locator('[data-icon="dsw-icon-refresh-outline-regular"]'),
+        })
+        await stockRefresh.waitFor()
+        // Change what the server returns on each read; the native Discover
+        // source label must show the new document, not just log a request.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await toolbar.getByText('Fixture index '+served,{exact:true}).waitFor()
+          const before = served
+          await stockRefresh.click()
+          await afterRequest(() => served,before)
+          await toolbar.getByText('Fixture index '+served,{exact:true}).waitFor()
+          await page.getByText('1.0.'+served+' ·',{exact:false}).waitFor()
+        }
+        await shot('discover')
+        if (stock) {
+          assert.equal(await toolbar.getByRole('button',{name:'Update all',exact:true}).count(),0)
+          continue
+        }
+        const batch = toolbar.getByRole('button',{name:'Update all',exact:true})
+        await batch.waitFor()
+        assert.equal(await batch.evaluate(node =>
+          node.closest('[data-dsh-general-discover-updates]') !== null),true)
+        assert.equal(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth+2),true,'no toolbar overflow')
+        await batch.click()
+        const dialog = page.locator('[data-dsh-general-bulk-dialog]')
+        await dialog.waitFor()
         if (native) {
-          const update = initial.getByRole('button',{name:'Update all (2)',exact:true})
-          await update.waitFor({timeout:9000})
-          assert.equal(await update.isEnabled(),true)
-          await update.click()
-          const confirm = page.getByRole('button',{name:'Confirm updates',exact:true})
-          await confirm.waitFor()
-          if (screenshotDir) await page.screenshot({path:join(screenshotDir,mode+'-confirm.png'),animations:'disabled'})
+          const confirm = page.getByRole('button',{name:'Update (2)',exact:true})
+          await confirm.waitFor({timeout:9500})
+          await shot('confirm')
           assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'confirmation must precede any update')
           await page.getByRole('button',{name:'Cancel',exact:true}).click()
           assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'cancel writes nothing')
           if (mode === modes.at(-1)) {
-            await update.click()
+            await batch.click()
             await confirm.click()
-            await initial.locator('[data-update-name="dge-fixture-good"][data-update-status="applied"]').waitFor({timeout:14_000})
-            await initial.locator('[data-update-name="dge-fixture-rollback"][data-update-status="restored"]').waitFor({timeout:14_000})
-            for (const name of updateNames) assert.ok(registry.downloads.has(name+'@1.1.0'), 'host installed exact advertised target')
+            await dialog.locator('[data-update-name="dge-fixture-good"][data-update-status="applied"]').waitFor({timeout:18_000})
+            await dialog.locator('[data-update-name="dge-fixture-rollback"][data-update-status="restored"]').waitFor({timeout:18_000})
+            for (const name of updateNames) assert.ok(registry.downloads.has(name+'@1.1.0'))
             const profile = join(home,'profiles/web/node_modules')
             const installed = async name => JSON.parse(await readFile(join(profile,name,'package.json'),'utf8')).version
             assert.equal(await installed(updateNames[0]),'1.1.0')
             assert.equal(await installed(updateNames[1]),'1.0.0')
-            if (screenshotDir) await page.screenshot({path:join(screenshotDir,mode+'-result.png'),animations:'disabled'})
+            await shot('result')
           }
-        } else assert.equal(await initial.getByRole('button',{name:'Update all (0)',exact:true}).isDisabled(),true)
-        assert.equal(await initial.evaluate(node => node.scrollWidth <= node.clientWidth + 2),true,'no horizontal overflow')
-        if (screenshotDir) await page.screenshot({path:join(screenshotDir,mode+'-updates.png'),animations:'disabled'})
+        } else {
+          await dialog.getByText('No updates available',{exact:true}).waitFor()
+          assert.equal(await dialog.getByRole('button',{name:/^Update \(/}).count(),0)
+          await page.getByRole('button',{name:'Cancel',exact:true}).click()
+        }
       } catch (error) {
         throw Error(mode + ': ' + error.message + '\nUI errors: ' + errors.join('\n') + '\nVisible controls: ' + JSON.stringify(
             await page.locator('button:visible').evaluateAll(buttons => buttons.map(btn =>
