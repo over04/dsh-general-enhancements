@@ -49,6 +49,11 @@ const zh = {
   connecting: '正在读取更新状态…', disconnected: '暂时未能读取更新进度，正在重试。', network: '无法加载更新列表，请重试。',
   timeout: '读取更新服务超时。', badRoute: '更新服务地址不可用，请重新加载 DSH 页面。',
   access: '当前 DSH 连接无权访问更新服务，请在所有者连接下打开。',
+  version: '网页与 DSH 宿主的更新插件版本不一致，请重载 DSH 后再试。',
+  request: 'DSH 未接受这次更新请求，请重新检查列表。',
+  tab: '更新窗口标识未送达 DSH，请检查反向代理是否转发请求头。',
+  body: 'DSH 收到的更新请求不完整，请重试。',
+  selection: '勾选项与当前列表不一致，请重新检查。',
   missing: '找不到上次的更新状态。没有自动重试，请重新检查。', unavailable: '更新服务返回错误。',
   source: '来源', registry: 'npm', index: 'Git 索引', restoredOld: '已恢复旧版',
   queued: '排队中', starting: '正在检查', checking: '正在检查', removing: '正在移除旧版',
@@ -64,6 +69,11 @@ const en: typeof zh = {
   connecting: 'Reading update status…', disconnected: 'Could not read update progress. Retrying…', network: 'Could not load the update list. Try again.',
   timeout: 'The update service timed out.', badRoute: 'The update service address is unavailable. Reload DSH.',
   access: 'This DSH connection cannot access the update service. Open it as the owner.',
+  version: 'The page and DSH Host have different update plugin versions. Reload DSH and try again.',
+  request: 'DSH rejected this update request. Check the list again.',
+  tab: 'DSH did not receive the update window ID. Check that your proxy forwards request headers.',
+  body: 'DSH received an incomplete update request. Try again.',
+  selection: 'The selection no longer matches the list. Check again.',
   missing: 'The previous update state was not found. Nothing was retried.', unavailable: 'The update service returned an error.',
   source: 'Source', registry: 'npm', index: 'Git index', restoredOld: 'Previous version restored',
   queued: 'Queued', starting: 'Checking', checking: 'Checking', removing: 'Removing old version',
@@ -147,13 +157,15 @@ function controls(client: BulkClient, surface: Surface, react: UpdateReact, port
   function Overlay() {
     const t = language()
     const {anchor, visible} = useSyncExternalStore(surface.subscribe, surface.get)
-    const {view,selected,pending,write,problem,status:http,tracking} = useSyncExternalStore(client.subscribe,client.get)
+    const {view,selected,pending,write,problem,status:http,issue,tracking} = useSyncExternalStore(client.subscribe,client.get)
     const {phase,jobs,stop,items} = view
     const running = phase === 'running', done = phase === 'done', ready = phase === 'ready' && !view.stale
     const checking = phase === 'refreshing' || write === 'preview'
     const warning = problem === 'connection' ? tracking ? t.disconnected : t.network
       : problem === 'timeout' ? t.timeout : problem === 'route' ? t.badRoute
       : problem === 'service' ? t.unavailable : problem === 'access' ? t.access
+      : problem === 'version' ? t.version : problem === 'request'
+        ? issue === 'tab' ? t.tab : issue === 'body' ? t.body : issue === 'selection' ? t.selection : t.request
       : problem === 'missing' ? t.missing : view.message === 'busy' ? t.busy
       : phase === 'error' || (phase === 'ready' && view.stale)
         ? view.message === 'changed' || view.stale ? t.changed : t.error

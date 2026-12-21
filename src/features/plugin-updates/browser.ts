@@ -1,5 +1,5 @@
-import {bulkPath, cleanView, decodeView, draftKey, tabHeader, tabKey, validSelection, validTab,
-  type Action, type View} from './batch-protocol.js'
+import {bulkPath, bulkProtocol, cleanView, decodeBadRequest, decodeView, draftKey, tabHeader, tabKey, validSelection, validTab,
+  type Action, type BadRequest, type View} from './batch-protocol.js'
 
 export function getStored(key: string): string | null {
   try { return sessionStorage.getItem(key) } catch { return null }
@@ -31,10 +31,10 @@ function selection(view: View): readonly number[] {
   } catch { /* malformed storage does not make the module unusable */ }
   return view.items.map((_,index) => index)
 }
-type Problem = 'connection' | 'timeout' | 'route' | 'service' | 'access' | 'missing'
+type Problem = 'connection' | 'timeout' | 'route' | 'service' | 'access' | 'missing' | 'request' | 'version'
 export interface ClientState {
   view: View; selected: readonly number[]; pending: boolean; write?: Action['action']; problem?: Problem
-  status?: number; tracking: boolean
+  status?: number; issue?: BadRequest; tracking: boolean
 }
 type Listener = () => void
 export class BulkClient {
@@ -89,7 +89,8 @@ export class BulkClient {
   selectAll = (checked: boolean) => this.changeSelection(checked ? this.state.view.items.map((_,index) => index) : [])
   start = () => {
     const {view,selected,problem,tracking,pending} = this.state
-    if (view.phase === 'ready' && view.ticket && !view.stale && !problem && !tracking && !pending && selected.length) {
+    if (view.phase === 'ready' && view.protocol === bulkProtocol && view.ticket &&
+        !view.stale && !problem && !tracking && !pending && selected.length) {
       void this.request({action:'start',ticket:view.ticket,selected:[...selected]})
     }
   }
@@ -109,7 +110,7 @@ export class BulkClient {
     const {problem,view,tracking} = this.state
     // Before confirmation, let the user retry explicitly rather than polling a
     // wrong address forever. After confirming, only query the receipt.
-    if (problem === 'access' || problem === 'route' || problem === 'service') return
+    if (problem === 'access' || problem === 'route' || problem === 'service' || problem === 'request' || problem === 'version') return
     const busy = view.phase === 'running' || (view.phase === 'refreshing' && !problem)
     if (tracking || busy || this.recovering && (problem === 'timeout' || problem === 'connection')) {
       this.timer = window.setTimeout(() => { void this.request() },problem || document.hidden ? 2200 : 600)
@@ -120,7 +121,7 @@ export class BulkClient {
     window.clearTimeout(this.timer)
     if (action) {
       this.active?.abort()
-      this.patch({pending:true,write:action.action,problem:undefined,status:undefined,
+      this.patch({pending:true,write:action.action,problem:undefined,status:undefined,issue:undefined,
         ...(action.action === 'start' ? {tracking:true} : {}),
         ...(action.action === 'preview' ? {view:cleanView(),selected:[]} : {})})
     } else if (this.state.problem) this.patch({pending:true})
@@ -143,15 +144,25 @@ export class BulkClient {
       if (http === 404 || http === 405 || response.type === 'opaqueredirect') {
         this.patch({problem:'route',status:http || undefined}); return
       }
+      const isJSON = /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')
+      if (http === 400) {
+        const issue = isJSON ? decodeBadRequest(await response.json().catch(() => undefined)) : undefined
+        if (this.active !== control || this.disposed) return
+        // A recognized rejection happened before start was accepted. For an
+        // unrecognized proxy reply, keep the receipt/retry read-only.
+        this.patch({problem:'request',status:http,issue,
+          ...(issue && action?.action === 'start' ? {tracking:false} : {})})
+        return
+      }
       if (!response.ok && http !== 409) { this.patch({problem:'service',status:http}); return }
-      if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+      if (!isJSON) {
         this.patch({problem:'route',status:http}); return
       }
       const view = decodeView(await response.json())
       if (this.active !== control || this.disposed) return
       const missing = view.phase === 'idle' && (this.recovering || this.state.tracking)
       this.patch({view, selected:selection(view), tracking:view.phase === 'running',
-        problem:missing ? 'missing' : undefined, status:undefined})
+        problem:view.protocol !== bulkProtocol ? 'version' : missing ? 'missing' : undefined, status:undefined,issue:undefined})
       this.recovering = false
     } catch {
       if (this.active === control) {

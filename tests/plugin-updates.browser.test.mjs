@@ -64,6 +64,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
   const documents = join(fixture,'documents')
   const stock = process.env.DSH_UPDATES_STOCK_ONLY === '1'
   const native = !stock && process.env.DSH_UPDATES_NATIVE === '1'
+  const discoverOnly = process.env.DSH_UPDATES_DISCOVER_ONLY === '1'
   // The running Host locates pnpm's store from PNPM_HOME, not the add CLI flags.
   const store = native ? join(fixture,'pnpm','store') : process.env.DSH_TEST_STORE ?? join(fixture,'store')
   const env = { PATH:process.env.PATH, LANG:'C.UTF-8', HOME:fixture, DSH_HOME:home, PNPM_HOME:join(fixture,'pnpm'),
@@ -71,7 +72,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
     DEEPSEEK_API_KEY:'sk-offline-fixture-only', DEEPSEEK_BASE_URL:'http://127.0.0.1:1' }
   const modes = process.env.DSH_UPDATES_MODE ? [process.env.DSH_UPDATES_MODE] : ['desktop','mobile']
   const screenshotDir = process.env.DSH_UPDATES_SCREENSHOTS
-  let served = 0, server, browser, registry
+  let served = 0, refreshed = 0, published = 1, server, browser, registry
   const index = createServer((req,res) => {
     if (req.url !== '/plugins.json') {
       if (registry) registry.serve(req,res)
@@ -79,10 +80,15 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
       return
     }
     served++
-    res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(
-      JSON.stringify({format:1,title:{en:'Fixture index '+served},plugins:[
+    // Model an upstream cache that keeps the old document even when DSH
+    // asks again. Only actual revalidation can reveal the new version.
+    const revalidation = req.headers['cache-control'] === 'no-cache' && req.headers.pragma === 'no-cache'
+    if (revalidation) refreshed++
+    const shown = revalidation ? published : 1
+    res.writeHead(200, {'content-type':'application/json','cache-control':'max-age=300'}).end(
+      JSON.stringify({format:1,title:{en:'Fixture index '+shown},plugins:[
         {name:'dge-preview-focus', title:{en:'Focus Cards'}, description:{en:'Pin your next actions above the conversation.'},
-          versions:[{version:'1.0.'+served,publishTimestamp:1760000000,source:{type:'npm'}}]},
+          versions:[{version:'1.0.'+shown,publishTimestamp:1760000000,source:{type:'npm'}}]},
         {name:'dge-preview-theme', title:{en:'Workspace Themes'}, description:{en:'Choose a color scheme for each workspace.'},
           versions:[{version:'0.4.2',publishTimestamp:1760000000,source:{type:'npm'}}]},
       ]}))
@@ -163,6 +169,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         }
         await shot('installed')
         assert.equal(await page.getByRole('tab',{name:'Updates',exact:true}).count(),0,'no extra tab')
+        published = 1
         await page.getByRole('tab',{name:'Discover',exact:true}).click()
         const toolbar = page.locator('[data-discover-toolbar]')
         await toolbar.waitFor()
@@ -172,16 +179,24 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
           has:page.locator('[data-icon="dsw-icon-refresh-outline-regular"]'),
         })
         await stockRefresh.waitFor()
+        if (mode !== modes[0] && !stock) {
+          const current = served
+          await stockRefresh.click()
+          await afterRequest(() => served,current)
+        }
+        await toolbar.getByText('Fixture index 1',{exact:true}).waitFor()
         for (let attempt = 0; attempt < 2; attempt++) {
-          await toolbar.getByText('Fixture index '+served,{exact:true}).waitFor()
-          const before = served
+          const before = served, beforeFresh = refreshed
+          published++
           await stockRefresh.click()
           await afterRequest(() => served,before)
-          await toolbar.getByText('Fixture index '+served,{exact:true}).waitFor()
-          await page.getByText('1.0.'+served+' ·',{exact:false}).waitFor()
+          const shown = stock ? 1 : published
+          await toolbar.getByText('Fixture index '+shown,{exact:true}).waitFor()
+          await page.getByText('1.0.'+shown+' ·',{exact:false}).waitFor()
+          assert.equal(refreshed,beforeFresh+Number(!stock),'only the enhanced refresh revalidates the upstream cache')
         }
         await shot('discover')
-        if (stock) continue
+        if (stock || discoverOnly) continue
         await page.getByRole('tab',{name:'Installed',exact:true}).click()
         await batch.click()
         const dialog = page.locator('[data-dsh-general-bulk-dialog]')
@@ -214,11 +229,17 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
               base.setAttribute('href','/fixture-dsh/')
               if (!base.isConnected) document.head.prepend(base)
             })
-            let wrongResponse = true, prefixed = 0
-            const proxy = async request => {
+            let proxyMode = 'html', prefixed = 0
+            const proxy = async intercept => {
               prefixed++
-              if (wrongResponse) return request.fulfill({status:200,contentType:'text/html',body:'<p>fixture proxy fallback</p>'})
-              return request.fulfill({response:await request.fetch({url:route.href,maxRedirects:0})})
+              if (proxyMode === 'html') return intercept.fulfill({status:200,contentType:'text/html',body:'<p>fixture proxy fallback</p>'})
+              const headers = await intercept.request().allHeaders()
+              if (proxyMode === 'drop-tab') delete headers['x-dsh-general-bulk-tab']
+              const response = await intercept.fetch({url:route.href,maxRedirects:0,headers})
+              if (proxyMode !== 'old-host') return intercept.fulfill({response})
+              const body = await response.json()
+              delete body.protocol
+              return intercept.fulfill({response,json:body})
             }
             const prefix = '**/fixture-dsh'+route.pathname
             await page.route(prefix,proxy)
@@ -227,8 +248,19 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
             assert.equal(await page.getByRole('button',{name:'Start update',exact:true}).isDisabled(),true)
             assert.ok(prefixed > 0)
             assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false)
-            wrongResponse = false
-            await page.getByRole('button',{name:'Retry',exact:true}).click()
+            const retry = page.getByRole('button',{name:'Retry',exact:true})
+            proxyMode = 'drop-tab'
+            await retry.click()
+            await dialog.getByText('DSH did not receive the update window ID. Check that your proxy forwards request headers. (HTTP 400)',
+              {exact:true}).waitFor()
+            proxyMode = 'old-host'
+            await retry.click()
+            await dialog.getByText('The page and DSH Host have different update plugin versions. Reload DSH and try again.',
+              {exact:true}).waitFor()
+            assert.equal(await page.getByRole('button',{name:'Start update',exact:true}).isDisabled(),true)
+            assert.equal([...registry.downloads].some(v => v.endsWith('@1.1.0')),false,'a mismatched host never starts an update')
+            proxyMode = 'live'
+            await retry.click()
             await start(2).waitFor({timeout:9500})
             await cancel.click()
             await page.unroute(prefix,proxy)

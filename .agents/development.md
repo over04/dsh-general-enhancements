@@ -6,5 +6,5 @@
 - **中断**：[宿主实现](../src/features/tools/tool-interrupt.ts)按会话、模型步骤和顶层调用 ID 归属批次；停止仍在运行的工具并阻止同批未调度调用。SSH 单独确认对应远端进程组结束后再返回。
 - **回归入口**：`test:unit` 跑快速回归，`test:browser` 含真实 WebKit 场景；宿主通过共享测试台注入 `DSH_CLI`。
 
-- **插件更新**：「已安装」原生工具栏 `data-plugin-toolbar` 是唯一入口；不改 Discover。队列驻留 Host 的 owner-only Connection 路由；前端仅保留标签页 ID 和弹窗状态。Host 只接受自己生成的确认票据，不能从客户端提交来源、包名或构建批准；依次调用官方插件管理器。刷新网页只重连，不重派安装。Host 重启不自动恢复旧批次。
-- **插件更新回归**：`node --test tests/plugin-updates.browser.test.mjs` 实测真实 DSH Web 的桌面和 iPhone 13 模拟视口。设 `DSH_UPDATES_NATIVE=1` 后在独立临时 profile、本机测试注册表中验证确认前、安装中、完成后的网页刷新，核对安装与回退结果，以及每项只有一次安装请求；不发送模型请求，不动真实 profile。
+- **插件更新**：「已安装」原生工具栏 `data-plugin-toolbar` 是批量更新的唯一入口。Discover 不另加按钮；Host 在显式刷新时才对已配置的 HTTP 索引请求重新验证，对可辨认的 GitHub Raw 分支按当前提交读取；原生解析、来源配置和权限检查不变。队列驻留 Host 的 owner-only Connection 路由；前端仅保留标签页 ID、弹窗状态和该票据下的勾选。Host 只接受自己生成的确认票据及该预览内的位置编号，不能从客户端提交来源、包名或构建批准；依次调用官方插件管理器。刷新网页只重连，不重派安装。Host 重启不自动恢复旧批次。
+- **插件更新回归**：`node --test tests/plugin-updates.browser.test.mjs` 实测真实 DSH Web 的桌面和 iPhone 13 模拟视口。设 `DSH_UPDATES_NATIVE=1` 后在独立临时 profile、本机测试注册表中验证确认前、安装中、完成后的网页刷新，核对勾选、安装与回退结果，以及每项只有一次安装请求；同时对比上游故意缓存旧版时的原生与增强刷新，覆盖丢请求头、版本不匹配以及重试；不发送模型请求，不动真实 profile。

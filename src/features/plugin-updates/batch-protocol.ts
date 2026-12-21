@@ -2,6 +2,7 @@
 import {record, type Candidate, type LocalizedTitle} from './service.js'
 import type {State, Status} from './queue.js'
 
+export const bulkProtocol = 2
 export const bulkPath = '/api/dsh-general-enhancements/plugin-updates'
 export const tabHeader = 'x-dsh-general-bulk-tab'
 export const tabKey = 'dsh-general-enhancements.bulk-tab'
@@ -9,6 +10,8 @@ export const draftKey = 'dsh-general-enhancements.bulk-draft'
 export const dialogKey = 'dsh-general-enhancements.bulk-dialog'
 export const phases = ['idle','refreshing','ready','running','done','error'] as const
 const messages = ['refresh','busy','stopped','changed','attention'] as const
+export const badRequests = ['tab','body','action','selection'] as const
+export type BadRequest = typeof badRequests[number]
 const statuses = ['queued','starting','checking','removing','installing','restoring','applied','restart','stale',
   'failed','restored','restore-failed','approval','cancelled','unknown','not-run'] as const satisfies readonly Status[]
 
@@ -17,7 +20,7 @@ export interface Item {
 }
 export interface Task {item: Item; status: Status; oldVersionRestored?: boolean}
 export interface View {
-  phase: State['phase']; ticket?: string; items: Item[]; jobs: Task[]; stale: boolean; stop: boolean
+  phase: State['phase']; protocol?: typeof bulkProtocol; ticket?: string; items: Item[]; jobs: Task[]; stale: boolean; stop: boolean
   unread: boolean; message?: State['message']
 }
 export type Action = {action:'preview'} | {action:'stop'; ticket:string}
@@ -29,7 +32,7 @@ export function validSelection(value: unknown): value is number[] {
     value.every((index,i) => Number.isSafeInteger(index) && index >= 0 && index < maxSelection &&
       (i === 0 || value[i-1] < index))
 }
-export const cleanView = (): View => ({phase:'idle',items:[],jobs:[],stale:false,stop:false,unread:false})
+export const cleanView = (): View => ({phase:'idle',protocol:bulkProtocol,items:[],jobs:[],stale:false,stop:false,unread:false})
 export function validTab(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 }
@@ -54,7 +57,7 @@ function itemOf(item: Candidate): Item {
 }
 export function viewOf(state: State, ticket: string | undefined): View {
   const p = state.plan
-  return {phase:state.phase,ticket,stale:!!state.stale,stop:!!state.stop,message:state.message,
+  return {phase:state.phase,protocol:bulkProtocol,ticket,stale:!!state.stale,stop:!!state.stop,message:state.message,
     items:p?.rows.flatMap(row => row.candidate ? [itemOf(row.candidate)] : []).slice(0,maxSelection) ?? [],
     jobs:state.jobs.map(job => ({item:itemOf(job.item),status:job.status,oldVersionRestored:job.oldVersionRestored})),
     unread:!!(p && (p.rows.filter(row => row.candidate).length > maxSelection || p.market === 'failed' || p.sources.some(source => source.failed) ||
@@ -62,6 +65,10 @@ export function viewOf(state: State, ticket: string | undefined): View {
 }
 function match<K extends string>(choices: readonly K[], value: unknown): K | undefined {
   return choices.find(choice => choice === value)
+}
+export function decodeBadRequest(raw: unknown): BadRequest | undefined {
+  const value = record(raw)
+  return value?.protocol === bulkProtocol ? match(badRequests,value.error) : undefined
 }
 function text(value: unknown, limit: number): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= limit ? value : undefined
@@ -85,7 +92,7 @@ export function decodeView(raw: unknown): View {
     return item && status ? {item,status,oldVersionRestored:job?.oldVersionRestored === true} : undefined
   })
   if (!items.every(item => item !== undefined) || !jobs.every(job => job !== undefined)) throw Error('invalid batch items')
-  return {phase,ticket:validTicket(value.ticket) ? value.ticket : undefined,
+  return {phase,protocol:value.protocol === bulkProtocol ? bulkProtocol : undefined,ticket:validTicket(value.ticket) ? value.ticket : undefined,
     items,jobs,stale:value.stale === true,stop:value.stop === true,unread:value.unread === true,
     message:match(messages,value.message)}
 }

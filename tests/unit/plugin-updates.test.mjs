@@ -11,10 +11,11 @@ const {outputFiles} = await build({
     "export * from './src/features/plugin-updates/queue.ts'",
     "export * from './src/features/plugin-updates/host.ts'",
     "export * from './src/features/plugin-updates/browser.ts'",
+    "export * from './src/features/plugin-updates/discover-refresh.ts'",
     "export * from './src/features/plugin-updates/batch-protocol.ts'",
   ].join('\n')},
 })
-const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkEndpoint, bulkPath, tabHeader} = await import(
+const {bindManager, bindMarket, makePlan, Queue, makeRuns, bulkEndpoint, bulkPath, tabHeader, enableDiscoverRevalidation, upstreamRefreshURL, decodeView, decodeBadRequest, bulkProtocol} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 const managed = (name, version = '1.0.0', extra = {}) => ({
   name, version, installed:true, enabled:true, official:false, update:'registry', source:'^' + version, ...extra,
@@ -335,4 +336,135 @@ test('the update URL honours the DSH page base and never targets another origin'
   assert.equal(bulkEndpoint(origin+'/',origin).href,origin+bulkPath)
   assert.equal(bulkEndpoint(origin+'/tools/dsh/',origin).href,origin+'/tools/dsh'+bulkPath)
   assert.throws(() => bulkEndpoint('https://elsewhere.example.test/',origin))
+})
+
+test('Raw refresh nonce preserves the known CDN origin and does not rewrite configured queries or arbitrary servers', () => {
+  const raw = 'https://raw.githubusercontent.com/over04/plugin-index/main/dsh-index-dev.json'
+  assert.equal(upstreamRefreshURL(new URL(raw),'fresh-1'),raw+'?__dsh_index_refresh=fresh-1')
+  for (const address of [raw+'?version=3',raw.replace('raw.githubusercontent.com','raw.githubusercontent.com.example.test'),
+    'https://example.test/index.json','http://127.0.0.1:32000/index.json']) {
+    assert.equal(upstreamRefreshURL(new URL(address),'fresh-1'),address)
+  }
+})
+
+test('native document uses the same source key and revalidates only explicit HTTP index reads', async () => {
+  const raw = 'https://raw.githubusercontent.com/over04/plugin-index/main/dsh-index-dev.json'
+  const pending = new Map()
+  const signal = new AbortController().signal
+  const wire = []
+  const systemFetch = globalThis.fetch
+  const refs = []
+  const mock = async (seen,init) => {
+    if (String(seen).startsWith('https://api.github.com/')) {
+      refs.push({seen:String(seen),init})
+      return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:(refs.length === 1 ? 'a' : 'b').repeat(40)}})
+    }
+    wire.push({seen,init})
+    return {ok:true}
+  }
+  globalThis.fetch = mock
+  const service = {
+    pending, search() {},
+    fetchIndex(url) {
+      return globalThis.fetch(url,{headers:{accept:'application/json'},signal,redirect:'error'})
+    },
+    document(url,refresh,fetchedAt) {
+      return pending.get(url) ?? this.fetchIndex(url).then(() => ({url,refresh,fetchedAt}))
+    },
+  }
+  const original = service.document
+  const dispose = enableDiscoverRevalidation(service)
+  try {
+    assert.notEqual(service.document,original)
+    assert.deepEqual(await service.document(raw,false,42),{url:raw,refresh:false,fetchedAt:42})
+    let allow; const ordinary = new Promise(resolve => {allow = resolve})
+    pending.set(raw,ordinary)
+    ordinary.finally(() => pending.delete(raw))
+    const forced = service.document(raw,true)
+    assert.equal(globalThis.fetch,mock)
+    assert.equal(wire.length,1)
+    allow()
+    assert.deepEqual(await forced,{url:raw,refresh:true,fetchedAt:undefined})
+    assert.equal(globalThis.fetch,mock)
+    await service.document(raw,true)
+    await service.document(raw+'?tag=kept',true)
+    await service.document('git+https://example.test/index?path=a.json',true)
+    assert.equal(wire[0].seen,raw)
+    assert.equal(new URL(wire[1].seen).origin,'https://raw.githubusercontent.com')
+    assert.ok(wire[1].seen.endsWith('/plugin-index/'+'a'.repeat(40)+'/dsh-index-dev.json'))
+    assert.ok(wire[2].seen.endsWith('/plugin-index/'+'b'.repeat(40)+'/dsh-index-dev.json'))
+    assert.equal(refs.length,2)
+    for (const request of refs) {
+      assert.equal(request.seen,'https://api.github.com/repos/over04/plugin-index/git/ref/heads/main')
+      assert.equal(request.init.credentials,'omit')
+      assert.equal(request.init.redirect,'error')
+      assert.equal(request.init.headers['cache-control'],'no-cache')
+    }
+    assert.equal(wire[3].seen,raw+'?tag=kept')
+    for (const request of wire.slice(1,4)) {
+      assert.equal(request.init.signal,signal)
+      assert.equal(request.init.redirect,'error')
+      assert.equal(request.init.headers.get('cache-control'),'no-cache')
+      assert.equal(request.init.headers.get('pragma'),'no-cache')
+    }
+    assert.equal(wire[4].init.headers['cache-control'],undefined)
+  } finally {
+    dispose()
+    globalThis.fetch = systemFetch
+  }
+  assert.equal(service.document,original)
+})
+
+test('reports the exact non-mutating HTTP 400 reasons for a broken or mismatched request', async () => {
+  const {manager,calls} = nativeManager([managed('one')])
+  const runs = makeRuns(manager)
+  try {
+    const missing = await hostCall(runs,{action:'preview'},'')
+    assert.equal(missing.status,400)
+    assert.equal(decodeBadRequest(missing.view),'tab')
+    const broken = await runs.fetch(new Request(endpoint,{method:'POST',body:'not JSON',
+      headers:{[tabHeader]:pane,host:'localhost:49001',origin:'http://localhost:49001',
+        'sec-fetch-site':'same-origin','content-type':'application/json'}}))
+    assert.equal(broken.status,400)
+    assert.equal(decodeBadRequest(await broken.json()),'body')
+    await hostCall(runs,{action:'preview'})
+    const current = await hostPhase(runs,'ready')
+    assert.equal(decodeView(current).protocol,bulkProtocol)
+    const {protocol:discarded,...previous} = current
+    assert.equal(decodeView(previous).protocol,undefined)
+    const mismatched = await hostCall(runs,{action:'start',ticket:current.ticket})
+    assert.equal(mismatched.status,400)
+    assert.equal(decodeBadRequest(mismatched.view),'action')
+    const wrong = await hostCall(runs,{action:'start',ticket:current.ticket,selected:[1]})
+    assert.equal(wrong.status,400)
+    assert.equal(decodeBadRequest(wrong.view),'selection')
+    assert.equal(decodeBadRequest({error:'selection'}),undefined)
+    assert.deepEqual(calls,[])
+  } finally {runs.dispose()}
+})
+
+test('a mismatched GitHub branch response falls back to its original public Raw path without sending credentials', async () => {
+  const raw = 'https://raw.githubusercontent.com/over04/plugin-index/main/dsh-index-dev.json'
+  const systemFetch = globalThis.fetch
+  const requested = []
+  globalThis.fetch = async (seen,init) => {
+    requested.push({seen:String(seen),init})
+    return String(seen).startsWith('https://api.github.com')
+      ? Response.json({ref:'refs/heads/other',object:{type:'commit',sha:'c'.repeat(40)}})
+      : new Response('index')
+  }
+  const service = {pending:new Map(),search(){},
+    fetchIndex(url){return fetch(url,{signal:new AbortController().signal,redirect:'error',headers:{accept:'application/json'}})},
+    document(url){return this.fetchIndex(url)},
+  }
+  const dispose = enableDiscoverRevalidation(service)
+  try {
+    await service.document(raw,true)
+    assert.equal(requested[0].init.credentials,'omit')
+    assert.equal(new URL(requested[1].seen).pathname,new URL(raw).pathname)
+    assert.ok(new URL(requested[1].seen).searchParams.get('__dsh_index_refresh'))
+  } finally {
+    dispose()
+    globalThis.fetch = systemFetch
+  }
 })

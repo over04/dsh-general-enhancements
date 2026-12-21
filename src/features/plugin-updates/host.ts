@@ -1,8 +1,9 @@
 /** Owner-only bulk updates, kept in the DSH Host across browser reloads. */
 import {randomUUID} from 'node:crypto'
 import type {Disposer, EffectScope, HostConnection} from '../../shared/host.js'
-import {bulkPath, cleanView, decodeAction, maxActionBytes, tabHeader, validTab, viewOf} from './batch-protocol.js'
+import {bulkPath, bulkProtocol, cleanView, decodeAction, maxActionBytes, tabHeader, validTab, viewOf, type BadRequest} from './batch-protocol.js'
 import {Queue} from './queue.js'
+import {enableDiscoverRevalidation} from './discover-refresh.js'
 import {bindManager, bindMarket, readStep, type Manager, type Market} from './service.js'
 
 interface HostScope extends EffectScope {
@@ -23,6 +24,7 @@ const previewAge = 15 * 60_000
 const cap = 24
 const json = (value: unknown, status = 200) =>
   Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
+const bad = (error: BadRequest) => json({protocol:bulkProtocol,error},400)
 function browserPost(request: Request): boolean {
   // DSH Connection has already authenticated this request as an owner and
   // checked its ingress Host/Origin. Also refuse cross-site browser writes.
@@ -64,7 +66,7 @@ export function makeRuns(manager: Manager, now = Date.now) {
   async function fetch(request: Request): Promise<Response> {
     if (!alive) return json(null,503)
     const id = request.headers.get(tabHeader)
-    if (!validTab(id)) return json(null,400)
+    if (!validTab(id)) return bad('tab')
     if (request.method === 'GET') {
       const run = runs.get(id)
       if (!run) return json(cleanView())
@@ -80,10 +82,10 @@ export function makeRuns(manager: Manager, now = Date.now) {
       const body = await request.text()
       if (Buffer.byteLength(body) > maxActionBytes) return json(null,413)
       raw = JSON.parse(body)
-    } catch { return json(null,400) }
+    } catch { return bad('body') }
     if (!alive || request.signal.aborted) return json(null,503)
     const action = decodeAction(raw)
-    if (!action) return json(null,400)
+    if (!action) return bad('action')
 
     let run = runs.get(id)
     if (action.action === 'preview') {
@@ -124,7 +126,7 @@ export function makeRuns(manager: Manager, now = Date.now) {
       return json(viewOf(run.queue.get(),run.ticket),409)
     }
     const candidates = s.plan.rows.flatMap(row => row.candidate ? [row.candidate] : [])
-    if (action.selected.some(index => index >= candidates.length)) return json(null,400)
+    if (action.selected.some(index => index >= candidates.length)) return bad('selection')
     run.started = action.ticket
     void run.queue.start(s.plan,action.selected)
     return snapshot(run)
@@ -159,9 +161,10 @@ export function mountBulkUpdatesHost(ctx: BulkHostContext): void {
     },'dsh-general-bulk-update-queue')
     scope.inject(['pluginMarket'], market => {
       market.effect(() => {
+        const restore = enableDiscoverRevalidation(market.pluginMarket)
         runs.setMarket(bindMarket(market.pluginMarket,'host'))
         const change = scope.on('plugin-market/changed', () => runs.change(true))
-        return () => { change(); runs.setMarket(undefined) }
+        return () => { change(); restore(); runs.setMarket(undefined) }
       },'dsh-general-bulk-update-indexes')
     })
   })
