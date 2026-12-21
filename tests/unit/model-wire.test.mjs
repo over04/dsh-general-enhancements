@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { AsyncResource } from 'node:async_hooks'
+import { channel } from 'node:diagnostics_channel'
 import { createServer } from 'node:http'
 import { gzipSync } from 'node:zlib'
 import { mountModelWire } from '../../lib/model-wire.js'
@@ -65,4 +67,120 @@ test('Counts streamed and fixed uploads, and compressed and plain downloads, per
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+// Replay the request shapes emitted by Undici without depending on a running DSH profile.
+function wireFixture(t) {
+  const hooks = new Map()
+  let route
+  const dispose = mountModelWire({
+    on(name, fn) {
+      const list = hooks.get(name) ?? []
+      hooks.set(name, list)
+      list.push(fn)
+      return () => {}
+    },
+    connection: {fetch: {register(value) { route = value; return () => {} }}},
+  })
+  const queue = new AsyncResource('sdk-queue')
+  t.after(() => { queue.emitDestroy(); dispose() })
+  const emit = (name, ...args) => hooks.get(name).forEach(fn => fn(...args))
+  const frame = (id, type = 'start', attemptId = id) => emit('agent/assistant-stream', {
+    agent: {session: {id}}, frame: {type, turn: 1, step: 2, attemptId},
+  })
+  const prepare = (sessionId, purpose) => {
+    const headers = new Headers()
+    emit('llm-pi-ai/request-headers', {sessionId, purpose, baseURL: 'http://gateway.test/v1'}, headers, () => headers)
+    assert.deepEqual([...headers], [], 'no private correlation header is sent')
+  }
+  const samples = async session => {
+    const request = new Request('http://localhost' + route.path + '?session=' + session + '&turn=1&step=2')
+    const response = await route.fetch(request)
+    return (await response.json()).samples
+  }
+  const stream = (sessionId, purpose) => {
+    const source = {}
+    const [hook] = hooks.get('llm/stream')
+    assert.equal(hook({sessionId, purpose}, () => source), source)
+  }
+  return {frame, prepare, samples, stream, detached: fn => queue.runInAsyncScope(fn)}
+}
+
+function exchange({origin = 'http://gateway.test', path = '/v1/responses', headers = []} = {}) {
+  const request = {method: 'POST', origin, path, headers}
+  const send = (type, chunk) => channel('undici:request:' + type).publish({request, chunk})
+  send('create')
+  send('bodyChunkSent', '上行')
+  send('bodySent')
+  send('bodyChunkReceived', Buffer.from('data: ok'))
+  send('trailers')
+}
+
+test('OpenAI via an HTTP forward proxy matches the absolute target, not the proxy or query', async t => {
+  const {frame, prepare, samples} = wireFixture(t)
+  frame('alpha')
+  prepare('alpha')
+  exchange({path: 'http://other.test/v1/responses'})
+  exchange({path: '/other?next=/v1/responses'})
+  assert.deepEqual(await samples('alpha'), [])
+  exchange({origin: 'http://proxy.test:8080', path: 'http://gateway.test/v1/chat/completions?stream=1'})
+  assert.deepEqual(await samples('alpha'), [
+    {id: 1, attempt: 'alpha', sent: 6, bytes: 8, uploadEnded: true, ended: true},
+  ])
+})
+
+test('OpenAI dispatch outside the header hook recovers only the exact active session and origin', async t => {
+  const {frame, prepare, samples, detached} = wireFixture(t)
+  frame('alpha')
+  prepare('alpha')
+  frame('beta')
+  prepare('beta')
+  const headers = ['X-Client-Request-Id', 'alpha']
+  detached(() => {
+    exchange() // Neither an origin nor a single guessed session is an owner.
+    exchange({headers, origin: 'http://other.test'})
+    exchange({headers: [...headers, 'session-id', 'beta']})
+    exchange({headers: [...headers, 'x-client-request-id', 'beta']})
+    exchange({headers: [...headers, 'x-deepseek-harness-compact', '1']})
+    exchange({headers})
+    exchange({headers: ['x-session-affinity', 'beta'], path: '/v1/chat/completions'})
+  })
+  prepare('beta', 'title')
+  exchange({headers: ['x-client-request-id', 'beta']})
+  frame('alpha', 'end')
+  detached(() => exchange({headers}))
+  assert.deepEqual((await samples('alpha')).map(s => [s.attempt, s.sent, s.bytes]), [['alpha', 6, 8]])
+  assert.deepEqual((await samples('beta')).map(s => [s.attempt, s.sent, s.bytes]), [['beta', 6, 8]])
+})
+
+test('chat completions without SDK affinity headers keep their agent binding across header preparation', async t => {
+  const {frame, prepare, samples} = wireFixture(t)
+  frame('alpha')
+  const previous = new AsyncResource('previous-attempt')
+  t.after(() => previous.emitDestroy())
+  previous.runInAsyncScope(() => prepare('alpha'))
+  const request = {path: '/v1/chat/completions'}
+  exchange({...request, origin: 'http://other.test'})
+  exchange(request)
+  frame('alpha', 'start', 'retry')
+  prepare('alpha')
+  previous.runInAsyncScope(() => exchange(request))
+  exchange(request)
+  assert.deepEqual((await samples('alpha')).map(s => s.attempt), ['alpha', 'retry'])
+})
+
+test('custom OpenAI adapters without pi-ai are metered only inside the matching conversation stream', async t => {
+  const {frame, stream, samples} = wireFixture(t)
+  // DSH creates a lazy stream, emits the start frame, then iterates the stream.
+  stream('alpha')
+  const scheduled = new AsyncResource('adapter')
+  t.after(() => scheduled.emitDestroy())
+  frame('alpha')
+  scheduled.runInAsyncScope(() => exchange({path: '/v1/chat/completions'}))
+  exchange({path: '/v1/messages'})
+  stream('alpha', 'title')
+  exchange()
+  stream('other')
+  exchange()
+  assert.deepEqual((await samples('alpha')).map(s => [s.sent, s.bytes]), [[6, 8]])
 })

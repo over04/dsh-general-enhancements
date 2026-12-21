@@ -5,26 +5,32 @@ import {object, validId, type HostConnection} from '../../shared/host.js'
 import { keyOf, mountTokenCounter } from './token-counter.js'
 import type { Disposer, TokenCounterContext } from './token-counter.js'
 
-interface PiAiRequest {
+interface ModelRequest {
   sessionId?: string
   purpose?: string
+}
+interface PiAiRequest extends ModelRequest {
   baseURL: string
 }
 
+type StreamHook = (request: ModelRequest, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
 type PiAiRequestHeadersHook = (request: PiAiRequest, headers: Headers, next: () => Headers) => Headers
 
 export type ModelWireContext = TokenCounterContext & {
+  on(event: 'llm/stream', listener: StreamHook, options: { global: true }): Disposer
   on(event: 'llm-pi-ai/request-headers', listener: PiAiRequestHeadersHook, options: { global: true }): Disposer
   connection: HostConnection
 }
 
-type ActiveAttempt = { session: string; key: string; attempt: string | number }
-type ProviderAttempt = ActiveAttempt & { origin: string }
-type WireRequest = { method: string; path: string; origin: string; headers: unknown }
+type ActiveAttempt = { session: string; key: string; attempt: string | number; providerOrigin?: string }
+type DispatchScope = { session: string; owner?: ActiveAttempt }
+type WireRequest = { method: string; path: string; origin: string | URL; headers: unknown }
 type WireEvent = {request: WireRequest; chunk?: unknown}
 type WireCounter = { owner: ActiveAttempt; bytes: number; sent: number; uploadEnded: boolean; id?: number }
 
-const requestPath = /\/(?:messages|responses|chat\/completions|[^/?]+:streamGenerateContent)(?:\?|$)/
+const openAIPath = /\/(?:responses|chat\/completions)\/?$/
+const otherPath = /\/(?:messages|[^/]+:streamGenerateContent)\/?$/
+const affinityHeaders = new Set(['x-client-request-id', 'session-id', 'session_id', 'x-session-id', 'x-session-affinity'])
 
 function header(headers: unknown, name: string) {
   if (!Array.isArray(headers)) return ''
@@ -33,9 +39,24 @@ function header(headers: unknown, name: string) {
   return ''
 }
 
+// pi-ai may dispatch on an SDK queue outside both async scopes. Accept only
+// an existing, unambiguous session hint; never guess from the host alone.
+function openAISession(headers: unknown) {
+  if (!Array.isArray(headers)) return
+  let session: string | undefined
+  for (let i = 0; i + 1 < headers.length; i += 2) {
+    if (!affinityHeaders.has(String(headers[i]).toLowerCase())) continue
+    const value = String(headers[i + 1])
+    if (!value) continue
+    if (session && value !== session) return
+    session = value
+  }
+  return session
+}
+
 // Count the entity bytes delivered to/from the transport, excluding framing.
 export function observeModelResponses(
-  resolve: (request: WireRequest) => ActiveAttempt | undefined,
+  resolve: (request: WireRequest, target: URL) => ActiveAttempt | undefined,
   publish: (sample: WireCounter, ended: boolean) => void,
 ) {
   const inflight = new WeakMap<object, WireCounter>()
@@ -60,9 +81,12 @@ export function observeModelResponses(
   const listeners: ReadonlyArray<readonly [string, (input: WireEvent) => void]> = [
     ['undici:request:create', input => {
       const request = input.request
-      if (request.method !== 'POST' || typeof request.path !== 'string' || !requestPath.test(request.path) ||
-          typeof request.origin !== 'string') return
-      const owner = resolve(request)
+      if (request.method !== 'POST' || typeof request.path !== 'string') return
+      // For forward proxies origin is the proxy, and path is the absolute model URL.
+      const target = new URL(request.path.startsWith('/') ? String(request.origin) + request.path : request.path)
+      if (target.protocol !== 'https:' && target.protocol !== 'http:') return
+      if (!openAIPath.test(target.pathname) && !otherPath.test(target.pathname)) return
+      const owner = resolve(request, target)
       if (owner) inflight.set(request, {owner, bytes: 0, sent: 0, uploadEnded: false})
     }],
     ['undici:request:bodyChunkSent', input => chunk(input, 'sent')],
@@ -92,21 +116,29 @@ export function mountModelWire(ctx: ModelWireContext) {
   const active = new Map<string, ActiveAttempt>()
   const totals = new Map<string, Map<number, WireSample>>()
   const agentScope = new AsyncLocalStorage<ActiveAttempt>()
-  const providerScope = new AsyncLocalStorage<ProviderAttempt | undefined>()
+  // null explicitly excludes auxiliary calls; undefined means the hook is out of scope.
+  const dispatchScope = new AsyncLocalStorage<DispatchScope | null | undefined>()
   let nextId = 1
 
-  const stop = observeModelResponses(request => {
+  const stop = observeModelResponses((request, target) => {
     if (header(request.headers, 'x-deepseek-harness-compact') === '1') return
+    const dispatch = dispatchScope.getStore()
+    if (dispatch === null) return
     const native = header(request.headers, 'x-deepseek-harness-session-id')
-    if (native) {
-      const requestAgent = agentScope.getStore()
-      if (requestAgent?.session === native && active.get(native)?.attempt === requestAgent.attempt)
-        return requestAgent
-      return
+    const scoped = dispatch?.owner ?? agentScope.getStore()
+    if (scoped) {
+      // A stale scope must never fall through to a newer attempt or another session.
+      if (active.get(scoped.session) !== scoped || (dispatch && dispatch.session !== scoped.session)) return
+      if (native) return native === scoped.session ? scoped : undefined
+      if (scoped.providerOrigin) return scoped.providerOrigin === target.origin ? scoped : undefined
+      // Custom OpenAI adapters can bypass pi-ai. Require both DSH hooks to agree.
+      return dispatch && openAIPath.test(target.pathname) ? scoped : undefined
     }
-    const provider = providerScope.getStore()
-    if (provider && provider.origin === new URL(request.origin).origin &&
-      active.get(provider.session)?.attempt === provider.attempt) return provider
+    if (native || !openAIPath.test(target.pathname)) return
+    const session = openAISession(request.headers)
+    if (dispatch && dispatch.session !== session) return
+    const current = session && active.get(session)
+    if (current && current.providerOrigin === target.origin) return current
   }, (item, ended) => {
     item.id ??= nextId++
     let exchanges = totals.get(item.owner.key)
@@ -121,24 +153,36 @@ export function mountModelWire(ctx: ModelWireContext) {
     if (exchanges.size > 32 && oldest !== undefined) exchanges.delete(oldest)
   })
 
+  // DSH constructs the lazy stream before the start frame, then iterates it.
+  // Mark the dispatch chain without wrapping the iterator or changing its headers.
+  const stream = ctx.on('llm/stream', (request, next) => {
+    const session = String(request.sessionId ?? '')
+    dispatchScope.enterWith(session && request.purpose === undefined ? {session} : null)
+    return next()
+  }, {global: true})
   const agent = ctx.on('agent/assistant-stream', ({agent, frame}) => {
     const session = String(agent.session.id)
     if (frame.type === 'start') {
       const current = {session, key: keyOf(session, frame.turn, frame.step), attempt: frame.attemptId}
       active.set(session, current)
       agentScope.enterWith(current)
+      const pending = dispatchScope.getStore()
+      // The adapter can have scheduled work while constructing the lazy stream.
+      if (pending?.session === session && !pending.owner) pending.owner = current
+      else dispatchScope.enterWith(undefined)
     }
     if (frame.type === 'end' && active.get(session)?.attempt === frame.attemptId) active.delete(session)
   }, {global: true})
   const dispose = ctx.on('agent/disposed', ({agent}) => active.delete(String(agent.session.id)), {global: true})
-  // Header preparation runs on the inference async chain immediately before
-  // pi-ai dispatch. Carry an internal association; do not send a new header.
+  // Remember only the origin on this attempt. The SDK may send the request
+  // after the header hook's async context has unwound.
   const headers = ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
     const session = String(request.sessionId ?? '')
     const current = request.purpose === undefined ? active.get(session) : undefined
     let origin
     try { origin = new URL(request.baseURL).origin } catch { /* Ignore invalid/non-HTTP routes. */ }
-    providerScope.enterWith(current && origin ? {...current, origin} : undefined)
+    if (current && origin) current.providerOrigin = origin
+    dispatchScope.enterWith(current && origin ? {session, owner: current} : null)
     return next()
   }, {global: true})
 
@@ -158,11 +202,12 @@ export function mountModelWire(ctx: ModelWireContext) {
   return () => {
     tokenCounter.dispose()
     stop()
+    stream()
     agent()
     dispose()
     headers()
     agentScope.disable()
-    providerScope.disable()
+    dispatchScope.disable()
     active.clear()
     totals.clear()
     return disposeRoute()
