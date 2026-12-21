@@ -16,6 +16,13 @@
 | **工具卡片** | 折叠时预览输出或错误；连续成功的只读调用可合并展开；运行中显示已等时间和可读取的超时上限。完成后的耗时按 DSH 工具记录计算，刷新后可重新显示。<br><a href="docs/screenshots/tool-presentation.webp"><img src="docs/screenshots/tool-presentation.webp" alt="工具卡片实拍" width="300"></a> |
 | **终止工具** | 一键终止当前批次的工具，Agent 继续当前轮。普通工具和 PTC 的 `run_code` 均从对应工具卡片的标题栏右侧终止。<br><a href="docs/screenshots/tool-interrupt.webp"><img src="docs/screenshots/tool-interrupt.webp" alt="终止工具实拍" width="300"></a> |
 | **待发送消息** | 插话和排队消息共用 DSH 原生队列面板，送达前可编辑或撤回。<br><a href="docs/screenshots/pending-messages.webp"><img src="docs/screenshots/pending-messages.webp" alt="待发送消息实拍" width="300"></a> |
+| **插件更新** | 从「插件 → 更新」强制刷新自定义索引并检查 npm 插件；确认后由 DSH 官方操作逐项更新。 |
+
+### 插件更新
+
+- **强制刷新缓存**跳过 DSH 的索引文档缓存，显示索引的读取时间。HTTP 源仍可能返回上游 CDN 缓存；支持 Git 索引的 DSH 可改用仓库引用，例如在「发现 → 索引源」添加 `git+https://github.com/over04/plugin-index.git?path=dsh-index-dev.json&ref=main`。仅当确实要看开发版时选择开发索引；本功能不会更改你的索引配置。
+- **更新全部**先列出旧版本、目标版本和来源，确认后串行更新同源、同发布通道的可用版本。原生宿主在适用时尝试回退；回退失败、状态不明或遇到构建脚本审批会停止后续项目。需要重启的结果单独显示，不自动批准脚本。
+- 不批量更新通用增强自身、内置插件或本地路径插件。未开启「自定义插件索引」时仍能检查 npm 更新。关闭或刷新浏览器不会自动继续队列；已经交给宿主的单项由宿主完成。
 
 ## Git 安装
 
