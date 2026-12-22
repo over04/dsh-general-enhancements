@@ -83,8 +83,10 @@ export function mountContinue(ctx: ContinueContext, react: () => ContinueReact, 
       const [sending, setSending] = useState(false)
       const pending = useRef(false)
       useLayoutEffect(() => {
-        const card = anchor.current?.closest('[data-composer-card]')
-        setSend(card?.querySelector<HTMLButtonElement>('button[aria-busy]:not([data-dsh-general-primary])') ?? null)
+        // The model picker also has aria-busy, but only the primary is a direct child of this row.
+        const controls = anchor.current?.closest(`[data-slot="${controlSlot}"]`)?.parentElement
+        const row = controls?.parentElement
+        setSend(row?.querySelector<HTMLButtonElement>(':scope > button[aria-busy]') ?? null)
       }, [])
       const onClick = async () => {
         if (!send?.isConnected || !send.matches(idle) || pending.current) return
