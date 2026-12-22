@@ -66,7 +66,51 @@ async function checkContinue(page, editor, mobile, requests) {
   console.log(`${mobile ? 'mobile' : 'desktop'}: ${label} replay and primary button switching passed`)
 }
 
-test('installed receive-total indicator and Continue after stopping a turn in real DSH', { timeout: 240_000 }, async () => {
+async function checkQueuedSend(page, editor, stop, mobile, requests) {
+  const card = page.locator('[data-composer-card]:visible').first()
+  const queued = card.getByRole('button', {name:/^(发送排队消息|Send queued messages)$/})
+  const send = card.getByRole('button', {name:/^(发送消息|Send message)$/})
+  const dock = page.locator('[data-queue-dock]:visible').first()
+  const messages = mobile ? ['Pending steer'] : ['Queue first', 'Queue second']
+  for (const message of messages) {
+    await editor.fill(message)
+    await editor.press('Enter')
+    await stop.waitFor()
+  }
+  if (mobile) {
+    await dock.getByRole('button', {name:'Steer queued message'}).click()
+    await dock.locator('[data-dsh-general-steering-row]').waitFor()
+  } else {
+    await dock.locator('[aria-expanded]').waitFor()
+  }
+  await stop.click()
+  await queued.waitFor()
+  if (process.env.DSH_TEST_CLAUDE_STYLE) await page.locator('body[data-dsh-claude-style]').waitFor()
+  assert.ok(await queued.isEnabled())
+  assert.equal(await send.count(), 0, 'disabled Send is replaced, not duplicated')
+  const box = await queued.boundingBox()
+  await editor.fill('Draft takes priority')
+  await send.waitFor()
+  assert.ok(await send.isEnabled())
+  assert.equal(await queued.count(), 0)
+  assert.deepEqual(await send.boundingBox(), box, 'queued action uses the Send button seat')
+  await editor.fill('')
+  await queued.waitFor()
+  assert.equal(requests.length, 1, 'stopping did not send automatically')
+  const accepted = page.waitForResponse(r => r.url().endsWith('/send-queue'))
+  if (mobile) await queued.tap()
+  else await queued.click()
+  assert.equal((await accepted).status(), 204)
+  await page.getByText('Fixture complete for stop.', {exact:true}).nth(messages.length - 1).waitFor({state:'attached'})
+  await send.waitFor()
+  assert.ok(await send.isDisabled())
+  assert.equal(await dock.count(), 0)
+  assert.equal(requests.length, messages.length + 1)
+  assert.deepEqual(requests.at(-1).filter(text => messages.includes(text) || text === '继续' || text === 'Continue'), messages)
+  console.log(`${mobile ? 'mobile' : 'desktop'}: queued send, draft priority and message order passed`)
+}
+
+test('installed receive-total indicator and stopped composer actions in real DSH', { timeout: 240_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
   const home = join(fixture, 'dsh')
   const documents = join(fixture, 'Documents')
@@ -236,19 +280,24 @@ test('installed receive-total indicator and Continue after stopping a turn in re
   config:
     enabled: false
 `)
-    const install = spawn(binary, [...cliArgs, 'plugin', '--profile', 'web', 'add', spec, '--store-dir', (process.env.DSH_TEST_STORE ?? join(fixture, 'store'))], { env, cwd: fixture, stdio: 'inherit' })
-    assert.equal((await exited(install)).code, 0, 'Git install')
+    const plugins = [spec]
+    if (process.env.DSH_TEST_CLAUDE_STYLE) plugins.push('file:' + resolve(process.env.DSH_TEST_CLAUDE_STYLE))
+    for (const plugin of plugins) {
+      const install = spawn(binary, [...cliArgs, 'plugin', '--profile', 'web', 'add', plugin, '--store-dir', (process.env.DSH_TEST_STORE ?? join(fixture, 'store'))], { env, cwd: fixture, stdio: 'inherit' })
+      assert.equal((await exited(install)).code, 0, 'Install ' + plugin)
+    }
     server = spawn(binary, [...cliArgs, 'web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
     serverExit = exited(server)
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
     const cases = (tokenOnly ? ['mobile'] : metricsOnly ? ['short', 'short-mobile']
-      : ['short', 'short-mobile', 'plain', 'stop', 'stop-desktop', 'desktop', 'mobile'])
-      .filter(mode => !process.env.DSH_TEST_RATE_CASE || mode === process.env.DSH_TEST_RATE_CASE)
+      : ['short', 'short-mobile', 'plain', 'stop', 'stop-desktop', 'queue', 'queue-desktop', 'desktop', 'mobile'])
+      .filter(mode => !process.env.DSH_TEST_RATE_CASE || process.env.DSH_TEST_RATE_CASE.split(',').includes(mode))
     assert.ok(cases.length, 'Select a known traffic test case')
     for (const scenario of cases) {
-      const mode = scenario === 'short-mobile' ? 'short' : scenario === 'stop-desktop' ? 'stop' : scenario
-      const mobile = scenario === 'mobile' || scenario === 'stop' || scenario === 'short-mobile'
+      const queueCase = scenario === 'queue' || scenario === 'queue-desktop'
+      const mode = scenario === 'short-mobile' ? 'short' : queueCase || scenario === 'stop-desktop' ? 'stop' : scenario
+      const mobile = ['mobile', 'stop', 'queue', 'short-mobile'].includes(scenario)
       stopRequests.length = 0
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], locale:'en-US', reducedMotion:'reduce' }
@@ -364,6 +413,11 @@ test('installed receive-total indicator and Continue after stopping a turn in re
         const stop = page.locator('[data-composer-card]').getByRole('button', { name: /^(停止生成|Stop generating)$/ }).first()
         await stop.waitFor()
         await firstSample
+        if (queueCase) {
+          await checkQueuedSend(page, editor, stop, mobile, stopRequests)
+          await page.close()
+          continue
+        }
         if (!mobile) {
           await stop.click()
           await checkContinue(page, editor, mobile, stopRequests)
