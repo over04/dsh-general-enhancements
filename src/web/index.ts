@@ -1,4 +1,5 @@
 import {mountComposer} from '../features/composer/web.js'
+import {mountContinue, type ContinueContext, type ContinueReact} from '../features/composer/continue.js'
 import {mountPageRefresh} from '../features/page-refresh/web.js'
 import {mountModelMetrics} from '../features/model-metrics/web.js'
 import {mountInterruptControls} from '../features/tools/interrupt-web.js'
@@ -6,7 +7,7 @@ import {mountPluginUpdates, type UpdateContext, type UpdateReact, type Portal, t
 import {mountSteeringDock, type SlotService, type ReactApi} from '../features/steering-dock/web.js'
 declare global {
   interface DshBrowserModules {
-    react: ReactApi & UpdateReact
+    react: ReactApi & UpdateReact & ContinueReact
     'react-dom': {createPortal: Portal}
     '@deepseek-ai/dsh-client-ui-primitives': Primitives
     '@deepseek-ai/dsh-client-ui-primitives/client': Primitives
@@ -21,7 +22,7 @@ type PluginContext = Scope & {
     (uses: ['slots'], callback: (scope: Scope & {slots: SlotService}) => void): void
     (uses: ['sessions'], callback: (scope: Scope & {sessions: DshToolSessions}) => void): void
   }
-} & UpdateContext
+} & UpdateContext & ContinueContext
 window.__ModuleLoader__.load({
   id: 'dsh-general-enhancements',
   factory(require) {
@@ -31,6 +32,7 @@ window.__ModuleLoader__.load({
         catch { return require('@deepseek-ai/dsh-client-ui-primitives/client') }
       })
       ctx.effect(mountComposer, 'dsh-general-enhancements')
+      mountContinue(ctx, () => require('react'), () => require('react-dom').createPortal)
       ctx.effect(mountPageRefresh, 'dsh-general-page-refresh')
       ctx.effect(mountInterruptControls, 'dsh-general-tool-interrupt-controls')
       ctx.inject(['slots'], scope => {

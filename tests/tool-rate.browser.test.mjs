@@ -14,6 +14,44 @@ const cliArgs = process.env.DSH_CLI ? [process.env.DSH_CLI] : []
 const tokenOnly = process.env.DSH_TOKEN_ONLY === '1'
 const metricsOnly = process.env.DSH_TEST_METRICS === '1'
 const spec = process.env.DSH_PLUGIN_SPEC ?? 'file:' + resolve(new URL('..', import.meta.url).pathname)
+
+async function checkContinue(page, editor, mobile, requests) {
+  const card = page.locator('[data-composer-card]:visible').first()
+  const resume = card.getByRole('button', {name:/^(继续|Continue)$/})
+  const send = card.getByRole('button', {name:/^(发送消息|Send message)$/})
+  const stop = card.getByRole('button', {name:/^(停止生成|Stop generating)$/})
+  await resume.waitFor()
+  if (!mobile) {
+    await page.reload({waitUntil:'domcontentloaded'})
+    await resume.waitFor()
+  }
+  const label = await resume.getAttribute('aria-label')
+  const box = await resume.boundingBox()
+  assert.equal(await send.count(), 0, 'only one primary action is exposed')
+  await editor.fill('Use my draft instead')
+  await send.waitFor()
+  assert.ok(await send.isEnabled())
+  assert.equal(await resume.count(), 0)
+  assert.deepEqual(await send.boundingBox(), box, 'Continue occupies the Send button seat')
+  await editor.fill('')
+  await resume.waitFor()
+  await card.locator('input[type=file]').setInputFiles({name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('attachment')})
+  await send.waitFor()
+  assert.equal(await resume.count(), 0, 'an attachment alone keeps Send')
+  await card.getByRole('button', {name:/^(移除文件|Remove file) note.txt$/}).click()
+  await resume.waitFor()
+  assert.equal(requests.length, 1, 'a stopped conversation waits for a user action')
+  if (mobile) await resume.tap()
+  else await resume.evaluate(button => { button.click(); button.click() })
+  await page.getByText('Fixture complete for stop.', {exact:true}).last().waitFor({state:'attached'})
+  await stop.waitFor({state:'hidden'})
+  await send.waitFor()
+  assert.ok(await send.isDisabled(), 'a completed turn returns to idle Send')
+  assert.equal(await resume.count(), 0)
+  assert.equal(requests.length, 2, 'only one new model request')
+  assert.equal(requests[1].filter(text => text === label).length, 1, 'one continuation in the same session')
+}
+
 test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 240_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
   const home = join(fixture, 'dsh')
@@ -49,6 +87,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
 
   // A loopback Messages-compatible fixture streams arguments for an ordinary write tool.
   const expectedWire = new Map()
+  const stopRequests = []
   let mobileGap
   let releasePlain
   let plainSent = false
@@ -73,7 +112,10 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     const tool = body.tools?.find(entry => entry.name === toolName)
     const settled = body.messages?.some(message => Array.isArray(message.content) &&
       message.content.some(block => block.type === 'tool_result'))
-    const call = !tokenOnly && mode !== 'plain' && mode !== 'short' && tool && !settled
+    if (mode === 'stop') stopRequests.push(body.messages.flatMap(message =>
+      message.role !== 'user' ? [] : Array.isArray(message.content) ? message.content.map(block => block.text) : [message.content]))
+    const resumed = mode === 'stop' && stopRequests.length > 1
+    const call = !tokenOnly && mode !== 'plain' && mode !== 'short' && tool && !settled && !resumed
     const id = 'toolu_receive_rate_' + mode
     if (tokenOnly) console.log('Fixture model:',body.model)
     const compressed = mode === 'mobile' && call
@@ -182,15 +224,16 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     const url = await boot(server, serverExit)
     browser = await webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: resolve(process.env.BROWSER_EXECUTABLE) } : {})
     const cases = (tokenOnly ? ['mobile'] : metricsOnly ? ['short', 'short-mobile']
-      : ['short', 'short-mobile', 'plain', 'stop', 'desktop', 'mobile'])
+      : ['short', 'short-mobile', 'plain', 'stop', 'stop-desktop', 'desktop', 'mobile'])
       .filter(mode => !process.env.DSH_TEST_RATE_CASE || mode === process.env.DSH_TEST_RATE_CASE)
     assert.ok(cases.length, 'Select a known traffic test case')
     for (const scenario of cases) {
-      const mode = scenario === 'short-mobile' ? 'short' : scenario
-      const mobile = mode === 'mobile' || mode === 'stop' || scenario === 'short-mobile'
+      const mode = scenario === 'short-mobile' ? 'short' : scenario === 'stop-desktop' ? 'stop' : scenario
+      const mobile = scenario === 'mobile' || scenario === 'stop' || scenario === 'short-mobile'
+      stopRequests.length = 0
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], locale:'en-US', reducedMotion:'reduce' }
-        : { viewport: { width: 1280, height: 820 }, locale:'en-US' })
+        : { viewport: { width: 1280, height: 820 }, locale:mode === 'stop' ? 'zh-CN' : 'en-US' })
       page.on('console', line => { if (line.type() === 'error') console.log(mode, line.text()) })
       page.on('pageerror', err => console.log(mode, 'page error:', err.message))
       page.setDefaultTimeout(12_000)
@@ -209,7 +252,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         new MutationObserver(observe).observe(document, { subtree: true, childList: true, characterData: true })
       })
       await page.goto(url, { waitUntil: 'domcontentloaded' })
-      const onboarding = page.getByRole('button', { name: 'Continue', exact: true })
+      const onboarding = page.getByRole('button', { name: /^(Continue|继续)$/ })
       const editor = page.locator('[data-composer-input][contenteditable="true"]:visible').first()
       await onboarding.or(editor).first().waitFor()
       if (await onboarding.isVisible()) {
@@ -299,9 +342,15 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         continue
       }
       if (mode === 'stop') {
-        const stop = page.locator('[data-composer-card]').getByRole('button', { name: /stop/i }).first()
+        const stop = page.locator('[data-composer-card]').getByRole('button', { name: /^(停止生成|Stop generating)$/ }).first()
         await stop.waitFor()
         await firstSample
+        if (!mobile) {
+          await stop.click()
+          await checkContinue(page, editor, mobile, stopRequests)
+          await page.close()
+          continue
+        }
         const assertSeatAtFloor = () => page.waitForFunction(() => {
           const scroller = document.querySelector('[data-conversation-content][data-content-phase="active"] [data-conversation-scroll]')
           const seat = scroller?.querySelector('[data-composer-seat]')
@@ -320,6 +369,7 @@ test('installed receive-total indicator during model tool arguments in real DSH'
           'Stopping leaves no orphaned counter in the shared turn footer')
         await assertSeatAtFloor()
         assert.equal(await editor.isVisible(), true)
+        await checkContinue(page, editor, mobile, stopRequests)
         await page.close()
         continue
       }
