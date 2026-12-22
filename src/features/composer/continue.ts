@@ -53,70 +53,84 @@ interface ContinueScope {
 export interface ContinueContext {
   inject(uses: ['conversation', 'locale', 'sessions', 'slots'], apply: (scope: ContinueScope) => void): void
 }
-export type ContinueReact = Pick<typeof React, 'createElement' | 'useLayoutEffect' | 'useRef' | 'useState'>
-type Portal = (child: React.ReactNode, parent: Element) => React.ReactPortal
+export type ContinueReact = Pick<typeof React, 'createElement' | 'useLayoutEffect' | 'useRef'>
 
-// The primary control has no slot. Use its own flex row and skin (34px in DSH 0.2, 32px in 0.3).
-// Only swap with an adjacent idle, disabled Send; enabled Send, Stop and native retry always win.
-const idle = 'button[aria-busy="false"]:disabled:not([data-dsh-general-primary])'
-const continueStyle = `
-  [data-composer-card] ${idle}:has(+ [data-dsh-general-primary]) { display: none !important; }
-  [data-composer-card] [data-dsh-general-primary]:not(${idle} + *) { display: none !important; }
-`
+const play = 'M4 2.8a1 1 0 0 1 1.5-.86l8.5 5.2a1 1 0 0 1 0 1.72l-8.5 5.2A1 1 0 0 1 4 13.2Z'
 
-export function mountContinue(ctx: ContinueContext, react: () => ContinueReact, portal: () => Portal) {
+// Only lend the disabled Send button an action. A second primary is hidden by
+// dsh-claude-style; keeping the native node preserves its theme and focus.
+function bindPrimary(button: HTMLButtonElement, label: string, resume: boolean, run: () => Promise<void>) {
+  const original = button.getAttribute('aria-label')
+  const title = button.getAttribute('title')
+  const icon = resume ? button.querySelector('svg > path') : null
+  const arrow = icon?.getAttribute('d')
+  let active = true
+  const keepFocus = (event: MouseEvent) => event.preventDefault()
+  const onClick = async (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (button.disabled || !button.isConnected || button.getAttribute('aria-label') !== label) return
+    button.disabled = true
+    try { await run() } finally { if (active) button.disabled = false }
+  }
+  button.setAttribute('aria-label', label)
+  button.title = label
+  if (arrow) icon?.setAttribute('d', play)
+  button.disabled = false
+  button.addEventListener('mousedown', keepFocus)
+  button.addEventListener('click', onClick)
+  return () => {
+    active = false
+    button.removeEventListener('mousedown', keepFocus)
+    button.removeEventListener('click', onClick)
+    if (arrow && icon?.getAttribute('d') === play) icon.setAttribute('d', arrow)
+    if (button.title === label) {
+      if (title === null) button.removeAttribute('title')
+      else button.title = title
+    }
+    if (button.getAttribute('aria-label') === label) {
+      if (original === null) button.removeAttribute('aria-label')
+      else button.setAttribute('aria-label', original)
+      button.disabled = true
+    }
+  }
+}
+
+export function mountContinue(ctx: ContinueContext, react: () => ContinueReact) {
   const id = 'dsh-general-continue'
   ctx.inject(['conversation', 'locale', 'sessions', 'slots'], scope => {
-    const {createElement: h, useLayoutEffect, useRef, useState} = react()
-    const createPortal = portal()
-    const play = h('svg', {width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true},
-      h('path', {fill: 'currentColor', d: 'M4 2.8a1 1 0 0 1 1.5-.86l8.5 5.2a1 1 0 0 1 0 1.72l-8.5 5.2A1 1 0 0 1 4 13.2Z'}))
-    const arrow = h('svg', {width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true},
-      h('path', {fill: 'currentColor', d: 'M7 15V4.4L2.7 8.7 1.3 7.3 7 1.6a1.4 1.4 0 0 1 2 0l5.7 5.7-1.4 1.4L9 4.4V15Z'}))
+    const {createElement: h, useLayoutEffect, useRef} = react()
 
     function Button({input, actions, t, sessionId, turn, itemId}: {
       input: Input; actions: Props['inputActions']; t: Props['t']; sessionId: string; turn: number; itemId?: string
     }) {
       const label = t(itemId ? 'queue' : 'resume')
       const anchor = useRef<HTMLSpanElement>(null)
-      const [send, setSend] = useState<HTMLButtonElement | null>(null)
-      const [sending, setSending] = useState(false)
-      const pending = useRef(false)
       useLayoutEffect(() => {
         // The model picker also has aria-busy, but only the primary is a direct child of this row.
         const controls = anchor.current?.closest(`[data-slot="${controlSlot}"]`)?.parentElement
         const row = controls?.parentElement
-        setSend(row?.querySelector<HTMLButtonElement>(':scope > button[aria-busy]') ?? null)
-      }, [])
-      const onClick = async () => {
-        if (!send?.isConnected || !send.matches(idle) || pending.current) return
-        if (!itemId) {
-          // A stale click must not replace text typed after this render.
-          if (actions.insertText(label, {start: 0, end: input.draft.length, draftRev: input.draftRev})) actions.submit()
-          return
-        }
-        pending.current = true
-        setSending(true)
-        try {
-          const response = await fetch(new URL(queuePath.slice(1), document.baseURI), {
-            method: 'POST', headers: {'Content-Type':'application/json'}, signal: AbortSignal.timeout(12_000),
-            body: JSON.stringify({sessionId, turn, itemId}),
-          })
-          if (!response.ok) throw new Error('Queue not accepted')
-        } catch {
-          const session = scope.sessions.scope(sessionId)
-          if (session) scope.conversation.input.for(session).notify('error', t('failed'))
-        } finally {
-          pending.current = false
-          setSending(false)
-        }
-      }
-      const button = send?.parentElement && createPortal(h('button', {
-        type: 'button', className: send.className, 'data-dsh-general-primary': itemId ? 'queue' : 'continue',
-        'aria-busy': sending, disabled: sending, 'aria-label': label, title: label,
-        onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick,
-      }, itemId ? arrow : play), send.parentElement)
-      return h('span', {hidden: true, ref: anchor}, h('style', null, continueStyle), button)
+        const button = row?.querySelector<HTMLButtonElement>(':scope > button[aria-busy="false"]:disabled')
+        if (!button) return
+        return bindPrimary(button, label, !itemId, async () => {
+          if (!itemId) {
+            // A stale click must not replace text typed after this render.
+            if (actions.insertText(label, {start: 0, end: input.draft.length, draftRev: input.draftRev})) actions.submit()
+            return
+          }
+          try {
+            const response = await fetch(new URL(queuePath.slice(1), document.baseURI), {
+              method: 'POST', headers: {'Content-Type':'application/json'}, signal: AbortSignal.timeout(12_000),
+              body: JSON.stringify({sessionId, turn, itemId}),
+            })
+            if (!response.ok) throw new Error('Queue not accepted')
+          } catch {
+            const session = scope.sessions.scope(sessionId)
+            if (session) scope.conversation.input.for(session).notify('error', t('failed'))
+          }
+        })
+      }, [actions, input.draftRev, input.draft.length, sessionId, turn, itemId, label, t])
+      return h('span', {hidden: true, ref: anchor})
     }
 
     function Continue(props: Props) {

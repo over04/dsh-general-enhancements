@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
         catch { return require('@deepseek-ai/dsh-client-ui-primitives/client') }
       })
       ctx.effect(mountComposer, 'dsh-general-enhancements')
-      mountContinue(ctx, () => require('react'), () => require('react-dom').createPortal)
+      mountContinue(ctx, () => require('react'))
       ctx.effect(mountPageRefresh, 'dsh-general-page-refresh')
       ctx.effect(mountInterruptControls, 'dsh-general-tool-interrupt-controls')
       ctx.inject(['slots'], scope => {
