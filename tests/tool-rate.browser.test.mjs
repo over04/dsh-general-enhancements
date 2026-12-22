@@ -1,4 +1,4 @@
-/** Test the installed tool-argument receive total against DSH Web in desktop and mobile WebKit. */
+/** Streamed tool arguments and stop/continue interactions in desktop and mobile DSH WebKit. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn } from 'node:child_process'
@@ -26,6 +26,7 @@ async function checkContinue(page, editor, mobile, requests) {
     await resume.waitFor()
   }
   const label = await resume.getAttribute('aria-label')
+  assert.equal(label, mobile ? 'Continue' : '继续')
   const box = await resume.boundingBox()
   assert.equal(await send.count(), 0, 'only one primary action is exposed')
   await editor.fill('Use my draft instead')
@@ -42,17 +43,30 @@ async function checkContinue(page, editor, mobile, requests) {
   await resume.waitFor()
   assert.equal(requests.length, 1, 'a stopped conversation waits for a user action')
   if (mobile) await resume.tap()
-  else await resume.evaluate(button => { button.click(); button.click() })
+  else {
+    await resume.evaluate(button => { button.click(); button.click() })
+    await page.getByText('Waiting for another stop.', {exact:true}).last().waitFor({state:'attached'})
+    await stop.click()
+    await resume.waitFor()
+    assert.equal(requests.length, 2, 'a double click submitted only one continuation')
+    await editor.fill('Send this instead')
+    await send.click()
+  }
   await page.getByText('Fixture complete for stop.', {exact:true}).last().waitFor({state:'attached'})
   await stop.waitFor({state:'hidden'})
   await send.waitFor()
   assert.ok(await send.isDisabled(), 'a completed turn returns to idle Send')
   assert.equal(await resume.count(), 0)
-  assert.equal(requests.length, 2, 'only one new model request')
+  assert.equal(requests.length, mobile ? 2 : 3)
   assert.equal(requests[1].filter(text => text === label).length, 1, 'one continuation in the same session')
+  if (!mobile) {
+    assert.ok(requests[2].includes('Send this instead'))
+    assert.equal(requests[2].filter(text => text === label).length, 1, 'normal Send did not append Continue')
+  }
+  console.log(`${mobile ? 'mobile' : 'desktop'}: ${label} replay and primary button switching passed`)
 }
 
-test('installed receive-total indicator during model tool arguments in real DSH', { timeout: 240_000 }, async () => {
+test('installed receive-total indicator and Continue after stopping a turn in real DSH', { timeout: 240_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-general-webkit-'))
   const home = join(fixture, 'dsh')
   const documents = join(fixture, 'Documents')
@@ -189,6 +203,11 @@ test('installed receive-total indicator during model tool arguments in real DSH'
         return
       }
       emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+      if (resumed && stopRequests.length === 2 && stopRequests[1].includes('继续')) {
+        // Keep the resumed stream open until the desktop user presses Stop again.
+        emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Waiting for another stop.' } })
+        return
+      }
       emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Fixture complete for ' + mode + '.' } })
     }
     emit('content_block_stop', { index: 0 })
@@ -505,8 +524,8 @@ test('installed receive-total indicator during model tool arguments in real DSH'
     }
   } finally {
     await browser?.close()
-    if (server?.exitCode == null) {
-      server?.kill('SIGTERM')
+    if (server && server.exitCode == null) {
+      server.kill('SIGTERM')
       await Promise.race([serverExit?.catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))])
       if (server.exitCode == null) server.kill('SIGKILL')
       server.stdout.destroy()

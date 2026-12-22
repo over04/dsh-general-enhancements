@@ -1,8 +1,7 @@
 import type * as React from 'react'
 
-const slot = 'conversation.input.right'
-const id = 'dsh-general-continue'
-const labels = {
+const controlSlot = 'conversation.input.right'
+const continueLabels = {
   zh: {resume:'继续'}, en: {resume:'Continue'}, ja: {resume:'続ける'}, es: {resume:'Continuar'},
   fr: {resume:'Continuer'}, de: {resume:'Fortsetzen'}, ru: {resume:'Продолжить'}, pt: {resume:'Continuar'},
 }
@@ -11,8 +10,9 @@ type Cleanup = () => void
 type Selector<S> = <T>(select: (state: S) => T) => T
 interface Timeline {
   turnOrder: readonly number[]
-  turns: ReadonlyMap<number, {end?: {data: {reason: {kind: string; reason?: {kind: string}}}}}>
+  turns: ReadonlyMap<number, {end?: {data: {reason: TurnReason}}}>
 }
+interface TurnReason {kind: string; reason?: {kind: string}}
 interface Input {
   phase: string
   draft: string
@@ -35,11 +35,11 @@ interface Props {
 }
 interface ContinueScope {
   effect(mount: () => Cleanup | undefined, label: string): void
-  locale: {register(namespace: string, dictionaries: typeof labels): Cleanup}
+  locale: {register(namespace: string, dictionaries: typeof continueLabels): Cleanup}
   conversation: {blocks: {storeFor(id: string): unknown}}
   slots: {
-    inject(name: typeof slot, mount: () => Cleanup): Cleanup | undefined
-    register(options: {name: typeof slot; id: string; locale: string;
+    inject(name: typeof controlSlot, mount: () => Cleanup): Cleanup | undefined
+    register(options: {name: typeof controlSlot; id: string; locale: string;
       inject(sessionId: string): {hooks: {composerBlock: unknown}}}, component: React.FC<Props>): Cleanup
   }
 }
@@ -59,34 +59,37 @@ export function stoppedByUser(timeline?: Timeline) {
 // The primary control has no slot. Use its own flex row and skin (34px in DSH 0.2, 32px in 0.3).
 // Only swap with an adjacent idle, disabled Send; enabled Send, Stop and native retry always win.
 const idle = 'button[aria-busy="false"]:disabled'
-const css = `
-  [data-composer-card] ${idle}:has(+ [data-${id}]) { display: none; }
-  [data-${id}]:not(${idle} + *) { display: none; }
+const continueStyle = `
+  [data-composer-card] ${idle}:has(+ [data-dsh-general-continue]) { display: none; }
+  [data-dsh-general-continue]:not(${idle} + *) { display: none; }
 `
 
 export function mountContinue(ctx: ContinueContext, react: () => ContinueReact, portal: () => Portal) {
+  const id = 'dsh-general-continue'
   ctx.inject(['conversation', 'locale', 'slots'], scope => {
     const {createElement: h, useLayoutEffect, useRef, useState} = react()
     const createPortal = portal()
+    const play = h('svg', {width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true},
+      h('path', {fill: 'currentColor', d: 'M4 2.8a1 1 0 0 1 1.5-.86l8.5 5.2a1 1 0 0 1 0 1.72l-8.5 5.2A1 1 0 0 1 4 13.2Z'}))
 
     function Button({input, actions, label}: {input: Input; actions: Props['inputActions']; label: string}) {
       const anchor = useRef<HTMLSpanElement>(null)
       const [send, setSend] = useState<HTMLButtonElement | null>(null)
       useLayoutEffect(() => {
-        const row = anchor.current?.closest('[data-slot="conversation.input.right"]')?.parentElement?.parentElement
+        const controls = anchor.current?.closest(`[data-slot="${controlSlot}"]`)?.parentElement
+        const row = controls?.parentElement
         setSend(row?.querySelector<HTMLButtonElement>(':scope > button[aria-busy]') ?? null)
       }, [])
       const onClick = () => {
         // Reject stale clicks instead of replacing a newer draft. Native submission owns pending and failure UI.
-        if (!send?.matches(idle)) return
+        if (!send?.isConnected || !send.matches(idle)) return
         if (actions.insertText(label, {start: 0, end: input.draft.length, draftRev: input.draftRev})) actions.submit()
       }
-      return h('span', {hidden: true, ref: anchor}, h('style', null, css), send?.parentElement && createPortal(
-        h('button', {type: 'button', className: send.className, ['data-' + id]: '', 'aria-label': label, title: label,
-          onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick},
-        h('svg', {width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true},
-          h('path', {fill: 'currentColor', d: 'M4 2.8a1 1 0 0 1 1.5-.86l8.5 5.2a1 1 0 0 1 0 1.72l-8.5 5.2A1 1 0 0 1 4 13.2Z'}))),
-        send.parentElement))
+      const button = send?.parentElement && createPortal(h('button', {
+        type: 'button', className: send.className, 'data-dsh-general-continue': '', 'aria-label': label, title: label,
+        onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick,
+      }, play), send.parentElement)
+      return h('span', {hidden: true, ref: anchor}, h('style', null, continueStyle), button)
     }
 
     function Continue(props: Props) {
@@ -101,9 +104,10 @@ export function mountContinue(ctx: ContinueContext, react: () => ContinueReact, 
       return h(Button, {input, actions: props.inputActions, label: props.t('resume')})
     }
 
-    scope.effect(() => scope.locale.register(id, labels), id + '-locale')
-    scope.effect(() => scope.slots.inject(slot, () => scope.slots.register({
-      name: slot, id, locale: id, inject: sessionId => ({hooks: {composerBlock: scope.conversation.blocks.storeFor(sessionId)}}),
+    scope.effect(() => scope.locale.register(id, continueLabels), id + '-locale')
+    scope.effect(() => scope.slots.inject(controlSlot, () => scope.slots.register({
+      name: controlSlot, id, locale: id,
+      inject: sessionId => ({hooks: {composerBlock: scope.conversation.blocks.storeFor(sessionId)}}),
     }, Continue)), id)
   })
 }

@@ -10,7 +10,7 @@
 
 | 功能 | 说明与实拍 |
 | :--- | :--- |
-| **消息编辑** | 原生输入框支持展开编辑，保留 `/` 指令和 `@` 引用。回车换行，保存后收起并保留草稿。<br><a href="docs/screenshots/composer.webp"><img src="docs/screenshots/composer.webp" alt="消息编辑实拍" width="300"></a> |
+| **消息编辑与继续** | 原生输入框支持展开编辑，保留 `/` 指令和 `@` 引用。回车换行，保存后收起并保留草稿。手动停止生成后，空输入框的发送键变为「▶ 继续」。输入文字或添加附件切回发送，清空后可继续。<br><a href="docs/screenshots/composer.webp"><img src="docs/screenshots/composer.webp" alt="消息编辑实拍" width="300"></a> |
 | **页面刷新** | 左侧栏顶部提供页面刷新入口，适用于首页和会话页。<br><a href="docs/screenshots/page-refresh.webp"><img src="docs/screenshots/page-refresh.webp" alt="页面刷新实拍" width="300"></a> |
 | **模型响应统计** | 每次请求分别显示上行（↑）、下行（↓）流量和 Token 估算值。刷新页面后清除已完成请求的读数。<br><a href="docs/screenshots/response-metrics.webp"><img src="docs/screenshots/response-metrics.webp" alt="模型响应统计实拍" width="300"></a> |
 | **工具卡片** | 折叠时显示输出或错误摘要。连续成功的只读调用支持合并展开。运行中显示等待时间和已知时限，完成后显示耗时。<br><a href="docs/screenshots/tool-presentation.webp"><img src="docs/screenshots/tool-presentation.webp" alt="工具卡片实拍" width="300"></a> |
