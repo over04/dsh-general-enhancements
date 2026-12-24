@@ -1,3 +1,5 @@
+import {resumeIdPrefix} from './stopped.js'
+
 const cardSelector = '[data-composer-card]'
 const editorSelector = '[data-composer-input][contenteditable="true"]'
 const marker = 'data-dsh-general-composer'
@@ -7,6 +9,15 @@ const saveMarker = 'data-dsh-general-composer-save'
 const overlay = `div[data-composer-overlay]:not([${footer}])`
 const vars = ['height', 'width', 'center', 'bottom'] as const
 const styleText = `
+  /* Chat keys input-message nodes by their durable id, including on replay. */
+  [data-chat-flow-kind="turn-trigger"][data-chat-node-key*="${resumeIdPrefix}"] { display: none !important; }
+  /* Claude hides the native SVG and draws Return via ::after. Only undo that swap on Resume. */
+  body[data-dsh-claude-style] [data-composer-card] button[data-dsh-claude-control][data-dsh-general-resume]::after {
+    content: none !important; display: none !important;
+  }
+  body[data-dsh-claude-style] [data-composer-card] button[data-dsh-claude-control][data-dsh-general-resume] > svg {
+    display: block !important;
+  }
   /* In a touch chat, keep the whole native composer seat at the scrollport
      floor even when a collapsed turn would place its normal-flow box higher.
      No viewport event writes or scroll position changes are needed. */

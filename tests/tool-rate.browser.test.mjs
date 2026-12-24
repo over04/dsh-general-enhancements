@@ -27,6 +27,17 @@ async function checkContinue(page, editor, mobile, requests) {
   }
   const label = await resume.getAttribute('aria-label')
   assert.equal(label, mobile ? 'Continue' : '继续')
+  if (process.env.DSH_TEST_CLAUDE_STYLE) await page.locator('body[data-dsh-claude-style]').waitFor()
+  const iconState = b => b.evaluate(button => {
+    const svg = button.querySelector('svg')
+    const path = svg.querySelector('path')
+    const after = getComputedStyle(button,'::after')
+    return {svg: svg.getBoundingClientRect().width > 0 && getComputedStyle(svg).visibility !== 'hidden',
+      play: path.getAttribute('d')?.startsWith('M4 2.8'),
+      masked: after.display !== 'none' && after.content !== 'none' && after.maskImage !== 'none'}
+  })
+  const play = {svg:true, play:true, masked:false}
+  assert.deepEqual(await iconState(resume), play, 'the visible icon is Play, not a themed Return mask')
   const box = await resume.boundingBox()
   assert.equal(await send.count(), 0, 'only one primary action is exposed')
   await editor.fill('Use my draft instead')
@@ -34,6 +45,9 @@ async function checkContinue(page, editor, mobile, requests) {
   assert.ok(await send.isEnabled())
   assert.equal(await resume.count(), 0)
   assert.deepEqual(await send.boundingBox(), box, 'Continue occupies the Send button seat')
+  const restored = await iconState(send)
+  assert.equal(restored.play, false, 'typing restores Send')
+  if (process.env.DSH_TEST_CLAUDE_STYLE) assert.ok(restored.masked, 'Claude Return is restored for Send')
   await editor.fill('')
   await resume.waitFor()
   await card.locator('input[type=file]').setInputFiles({name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('attachment')})
@@ -42,14 +56,30 @@ async function checkContinue(page, editor, mobile, requests) {
   await card.getByRole('button', {name:/^(移除文件|Remove file) note.txt$/}).click()
   await resume.waitFor()
   assert.equal(requests.length, 1, 'a stopped conversation waits for a user action')
+  const active = page.locator('[data-conversation-content][data-content-phase=active]')
+  const users = active.locator('[data-chat-flow-kind=user]')
+  const checkTranscript = async count => {
+    assert.equal(await users.count(), count, 'no synthetic user bubble')
+    assert.equal(await active.locator('[data-chat-flow-kind=turn-trigger]:visible').count(), 0, 'no visible execution request')
+  }
+  await checkTranscript(1)
+  const sent = page.waitForResponse(r => r.url().endsWith('/dsh-general-enhancements/resume'))
   if (mobile) await resume.tap()
-  else {
-    await resume.evaluate(button => { button.click(); button.click() })
+  else await resume.evaluate(button => { button.click(); button.click() })
+  const response = await sent
+  assert.equal(response.status(), 204)
+  const payload = response.request().postDataJSON()
+  assert.deepEqual(Object.keys(payload).sort(), ['endSeq', 'sessionId', 'turn'])
+  if (!mobile) {
     await page.getByText('Waiting for another stop.', {exact:true}).last().waitFor({state:'attached'})
+    await checkTranscript(1)
     await stop.click()
     await resume.waitFor()
+    assert.deepEqual(await iconState(resume), play)
     assert.equal(requests.length, 2, 'a double click submitted only one continuation')
-    await editor.fill('Send this instead')
+    const stale = await page.request.post(response.url(), {data:payload})
+    assert.equal(stale.status(), 409, 'a previous stop cannot be resumed twice')
+    await editor.fill(label)
     await send.click()
   }
   await page.getByText('Fixture complete for stop.', {exact:true}).last().waitFor({state:'attached'})
@@ -58,11 +88,16 @@ async function checkContinue(page, editor, mobile, requests) {
   assert.ok(await send.isDisabled(), 'a completed turn returns to idle Send')
   assert.equal(await resume.count(), 0)
   assert.equal(requests.length, mobile ? 2 : 3)
-  assert.equal(requests[1].filter(text => text === label).length, 1, 'one continuation in the same session')
+  assert.ok(requests[1].includes('Run a streamed write test in stop.'), 'same conversation')
+  assert.ok(!requests[1].some(text => ['继续','Continue',''].includes(text)), 'resume adds no model-facing text')
   if (!mobile) {
-    assert.ok(requests[2].includes('Send this instead'))
-    assert.equal(requests[2].filter(text => text === label).length, 1, 'normal Send did not append Continue')
+    assert.equal(requests[2].filter(text => text === label).length, 1, 'only the manually typed Continue was sent')
+    assert.equal(await users.getByText(label, {exact:true}).count(), 1, 'a real Continue stays visible')
   }
+  await checkTranscript(mobile ? 1 : 2)
+  await page.reload({waitUntil:'domcontentloaded'})
+  await active.getByText('Fixture complete for stop.', {exact:true}).last().waitFor({state:'attached'})
+  await checkTranscript(mobile ? 1 : 2)
   console.log(`${mobile ? 'mobile' : 'desktop'}: ${label} replay and primary button switching passed`)
 }
 
@@ -153,6 +188,7 @@ test('installed receive-total indicator and stopped composer actions in real DSH
   // A loopback Messages-compatible fixture streams arguments for an ordinary write tool.
   const expectedWire = new Map()
   const stopRequests = []
+  let stopAgain = false
   let mobileGap
   let releasePlain
   let plainSent = false
@@ -178,7 +214,8 @@ test('installed receive-total indicator and stopped composer actions in real DSH
     const settled = body.messages?.some(message => Array.isArray(message.content) &&
       message.content.some(block => block.type === 'tool_result'))
     if (mode === 'stop') stopRequests.push(body.messages.flatMap(message =>
-      message.role !== 'user' ? [] : Array.isArray(message.content) ? message.content.map(block => block.text) : [message.content]))
+      message.role !== 'user' ? [] : !Array.isArray(message.content) ? [message.content] :
+        message.content.length ? message.content.map(block => block.text) : ['']))
     const resumed = mode === 'stop' && stopRequests.length > 1
     const call = !tokenOnly && mode !== 'plain' && mode !== 'short' && tool && !settled && !resumed
     const id = 'toolu_receive_rate_' + mode
@@ -254,7 +291,7 @@ test('installed receive-total indicator and stopped composer actions in real DSH
         return
       }
       emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
-      if (resumed && stopRequests.length === 2 && stopRequests[1].includes('继续')) {
+      if (resumed && stopAgain && stopRequests.length === 2) {
         // Keep the resumed stream open until the desktop user presses Stop again.
         emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Waiting for another stop.' } })
         return
@@ -306,6 +343,7 @@ test('installed receive-total indicator and stopped composer actions in real DSH
       const mode = scenario === 'short-mobile' ? 'short' : queueCase || scenario === 'stop-desktop' ? 'stop' : scenario
       const mobile = ['mobile', 'stop', 'queue', 'short-mobile'].includes(scenario)
       stopRequests.length = 0
+      stopAgain = scenario === 'stop-desktop'
       const page = await browser.newPage(mobile
         ? { ...devices['iPhone 13'], locale:'en-US', reducedMotion:'reduce' }
         : { viewport: { width: 1280, height: 820 }, locale:mode === 'stop' ? 'zh-CN' : 'en-US' })

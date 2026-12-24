@@ -1,16 +1,16 @@
 import type * as React from 'react'
-import {pendingUserId, queuePath, stoppedTurn, type PendingMessage, type Timeline} from './stopped.js'
+import {pendingUserId, queuePath, resumePath, stoppedTurn, type PendingMessage, type Timeline, type TurnEnd} from './stopped.js'
 
 const controlSlot = 'conversation.input.right'
 const continueLabels = {
-  zh: {resume:'继续', queue:'发送排队消息', failed:'未能发送排队消息，请重试。'},
-  en: {resume:'Continue', queue:'Send queued messages', failed:'Could not send queued messages. Try again.'},
-  ja: {resume:'続ける', queue:'待機中のメッセージを送信', failed:'送信できませんでした。もう一度お試しください。'},
-  es: {resume:'Continuar', queue:'Enviar mensajes en cola', failed:'No se pudieron enviar los mensajes en cola. Vuelve a intentarlo.'},
-  fr: {resume:'Continuer', queue:'Envoyer les messages en attente', failed:'Échec de l’envoi des messages en attente. Réessayez.'},
-  de: {resume:'Fortsetzen', queue:'Wartende Nachrichten senden', failed:'Senden fehlgeschlagen. Bitte erneut versuchen.'},
-  ru: {resume:'Продолжить', queue:'Отправить сообщения из очереди', failed:'Не удалось отправить сообщения из очереди. Повторите попытку.'},
-  pt: {resume:'Continuar', queue:'Enviar mensagens na fila', failed:'Falha ao enviar as mensagens na fila. Tente novamente.'},
+  zh: {resume:'继续', queue:'发送排队消息', resumeFailed:'未能继续，请重试。', failed:'未能发送排队消息，请重试。'},
+  en: {resume:'Continue', queue:'Send queued messages', resumeFailed:'Could not continue. Try again.', failed:'Could not send queued messages. Try again.'},
+  ja: {resume:'続ける', queue:'待機中のメッセージを送信', resumeFailed:'続行できませんでした。もう一度お試しください。', failed:'送信できませんでした。もう一度お試しください。'},
+  es: {resume:'Continuar', queue:'Enviar mensajes en cola', resumeFailed:'No se pudo continuar. Inténtalo de nuevo.', failed:'No se pudieron enviar los mensajes en cola. Vuelve a intentarlo.'},
+  fr: {resume:'Continuer', queue:'Envoyer les messages en attente', resumeFailed:'Impossible de continuer. Réessayez.', failed:'Échec de l’envoi des messages en attente. Réessayez.'},
+  de: {resume:'Fortsetzen', queue:'Wartende Nachrichten senden', resumeFailed:'Fortsetzen fehlgeschlagen. Bitte erneut versuchen.', failed:'Senden fehlgeschlagen. Bitte erneut versuchen.'},
+  ru: {resume:'Продолжить', queue:'Отправить сообщения из очереди', resumeFailed:'Не удалось продолжить. Повторите попытку.', failed:'Не удалось отправить сообщения из очереди. Повторите попытку.'},
+  pt: {resume:'Continuar', queue:'Enviar mensagens na fila', resumeFailed:'Não foi possível continuar. Tente novamente.', failed:'Falha ao enviar as mensagens na fila. Tente novamente.'},
 }
 
 type Cleanup = () => void
@@ -30,10 +30,7 @@ interface Props {
   useAccess(action: 'session/prompt'): boolean
   useComposerBlock: Selector<unknown>
   useProjection<T>(key: 'inbox', select: (inbox?: Inbox) => T): T
-  inputActions: {
-    insertText(text: string, span: {start: number; end: number; draftRev: number}): boolean
-    submit(): void
-  }
+  inputActions: {captureInsertion(): {draftRev: number}}
   t(key: keyof typeof continueLabels.zh): string
 }
 interface ContinueScope {
@@ -75,7 +72,10 @@ function bindPrimary(button: HTMLButtonElement, label: string, resume: boolean, 
   }
   button.setAttribute('aria-label', label)
   button.title = label
-  if (arrow) icon?.setAttribute('d', play)
+  if (arrow) {
+    icon?.setAttribute('d', play)
+    button.setAttribute('data-dsh-general-resume', '')
+  }
   button.disabled = false
   button.addEventListener('mousedown', keepFocus)
   button.addEventListener('click', onClick)
@@ -83,6 +83,7 @@ function bindPrimary(button: HTMLButtonElement, label: string, resume: boolean, 
     active = false
     button.removeEventListener('mousedown', keepFocus)
     button.removeEventListener('click', onClick)
+    if (arrow) button.removeAttribute('data-dsh-general-resume')
     if (arrow && icon?.getAttribute('d') === play) icon.setAttribute('d', arrow)
     if (button.title === label) {
       if (title === null) button.removeAttribute('title')
@@ -101,9 +102,10 @@ export function mountContinue(ctx: ContinueContext, react: () => ContinueReact) 
   ctx.inject(['conversation', 'locale', 'sessions', 'slots'], scope => {
     const {createElement: h, useLayoutEffect, useRef} = react()
 
-    function Button({input, actions, t, sessionId, turn, itemId}: {
-      input: Input; actions: Props['inputActions']; t: Props['t']; sessionId: string; turn: number; itemId?: string
+    function Button({draftRev, actions, t, sessionId, end, itemId}: {
+      draftRev: number; actions: Props['inputActions']; t: Props['t']; sessionId: string; end: TurnEnd; itemId?: string
     }) {
+      const {seq: endSeq, data: {turn}} = end
       const label = t(itemId ? 'queue' : 'resume')
       const anchor = useRef<HTMLSpanElement>(null)
       useLayoutEffect(() => {
@@ -113,36 +115,34 @@ export function mountContinue(ctx: ContinueContext, react: () => ContinueReact) 
         const button = row?.querySelector<HTMLButtonElement>(':scope > button[aria-busy="false"]:disabled')
         if (!button) return
         return bindPrimary(button, label, !itemId, async () => {
-          if (!itemId) {
-            // A stale click must not replace text typed after this render.
-            if (actions.insertText(label, {start: 0, end: input.draft.length, draftRev: input.draftRev})) actions.submit()
-            return
-          }
+          if (actions.captureInsertion().draftRev !== draftRev) return
+          const path = itemId ? queuePath : resumePath
+          const body = itemId ? {sessionId, turn, itemId} : {sessionId, turn, endSeq}
           try {
-            const response = await fetch(new URL(queuePath.slice(1), document.baseURI), {
+            const response = await fetch(new URL(path.slice(1), document.baseURI), {
               method: 'POST', headers: {'Content-Type':'application/json'}, signal: AbortSignal.timeout(12_000),
-              body: JSON.stringify({sessionId, turn, itemId}),
+              body: JSON.stringify(body),
             })
-            if (!response.ok) throw new Error('Queue not accepted')
+            if (!response.ok) throw new Error('Stopped action not accepted')
           } catch {
             const session = scope.sessions.scope(sessionId)
-            if (session) scope.conversation.input.for(session).notify('error', t('failed'))
+            if (session) scope.conversation.input.for(session).notify('error', t(itemId ? 'failed' : 'resumeFailed'))
           }
         })
-      }, [actions, input.draftRev, input.draft.length, sessionId, turn, itemId, label, t])
+      }, [actions, draftRev, sessionId, turn, endSeq, itemId, label, t])
       return h('span', {hidden: true, ref: anchor})
     }
 
     function Continue(props: Props) {
-      const turn = props.useConversation(s => stoppedTurn(s.views.get('chat')?.timeline))
+      const end = props.useConversation(s => stoppedTurn(s.views.get('chat')?.timeline))
       const sessionId = props.useSession(s => !s.running && !s.removed && s.openState === 'open' &&
         s.subagent === null && s.pendingSubmissions.length === 0 ? s.sessionId : undefined)
       const allowed = props.useAccess('session/prompt')
       const blocked = props.useComposerBlock(block => block !== undefined)
       const itemId = props.useProjection('inbox', inbox => inbox && pendingUserId(inbox['next-step'], inbox['next-turn']))
       const input = props.useInput(s => s.phase === 'plain' && !s.draft.trim() && !s.attachmentIds.length ? s : undefined)
-      if (turn === undefined || !sessionId || !allowed || blocked || !input || (!itemId && input.queue.length)) return null
-      return h(Button, {key: sessionId, input, actions: props.inputActions, t: props.t, sessionId, turn, itemId})
+      if (!end || !sessionId || !allowed || blocked || !input || (!itemId && input.queue.length)) return null
+      return h(Button, {key: sessionId, draftRev: input.draftRev, actions: props.inputActions, t: props.t, sessionId, end, itemId})
     }
 
     scope.effect(() => scope.locale.register(id, continueLabels), id + '-locale')

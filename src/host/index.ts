@@ -1,7 +1,7 @@
 import { mountToolInterrupt } from '../features/tools/tool-interrupt.js'
 import { mountToolDeadline } from '../features/tools/tool-deadline.js'
 import { mountModelWire } from '../features/model-metrics/model-wire.js'
-import {mountQueuedSend, type QueueScope} from '../features/composer/send-queue.js'
+import {mountStoppedAction, type QueueScope} from '../features/composer/send-queue.js'
 import {mountBulkUpdatesHost, type BulkHostContext} from '../features/plugin-updates/host.js'
 import type {EffectScope, HostScope} from '../shared/host.js'
 
@@ -15,7 +15,8 @@ export const name = 'dsh-general-enhancements'
 export function apply(ctx: PluginContext) {
   mountBulkUpdatesHost(ctx)
   ctx.inject(['connection', 'sessionController'], scope => {
-    scope.effect(() => mountQueuedSend(scope), 'dsh-general-send-queue')
+    scope.effect(() => mountStoppedAction(scope, 'queue'), 'dsh-general-send-queue')
+    scope.effect(() => mountStoppedAction(scope, 'resume'), 'dsh-general-resume')
   })
   ctx.inject(['connection', 'tools'], scope => {
     scope.effect(() => mountToolDeadline(scope), 'dsh-general-tool-deadline')
