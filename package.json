@@ -1,6 +1,6 @@
 {
   "name": "dsh-general-enhancements",
-  "version": "0.1.0",
+  "version": "0.1.0-dev.47",
   "description": "DSH Web 通用增强：消息编辑、模型统计和工具操作",
   "type": "module",
   "license": "MIT",
@@ -39,7 +39,10 @@
     "dsh": ">=0.2.2-rc.5 <=0.4.0-alpha.1"
   },
   "dshTest": {
-    "webVersions": ["0.2.2-rc.5", "0.4.0-alpha.1"]
+    "webVersions": [
+      "0.2.2-rc.5",
+      "0.4.0-alpha.1"
+    ]
   },
   "devDependencies": {
     "@types/node": "24.10.1",
