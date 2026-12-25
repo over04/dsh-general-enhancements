@@ -13,6 +13,7 @@ interface Agent {
   readonly status: string
   readonly inbox: {nextStep: readonly PendingMessage[]; nextTurn: readonly PendingMessage[]}
   readonly phase?: {kind: string; lastTurn?: number}
+  wake?(): void
   wakeDriver?(): void
   followup(message: {id: string; role: 'user'; content: []; source: {kind: 'manual-resume'}}): void
 }
@@ -59,8 +60,9 @@ export function mountStoppedAction({connection, sessionController}: QueueScope, 
         if (!queued && (nextTurn[0]?.source?.kind !== 'manual-resume' || !nextTurn[0].id.startsWith(resumeIdPrefix))) {
           return new Response(null, {status: 409})
         }
-        if (typeof agent.wakeDriver !== 'function') return new Response(null, {status: 503})
-        agent.wakeDriver()
+        const wake = agent.wake ?? agent.wakeDriver
+        if (typeof wake !== 'function') return new Response(null, {status: 503})
+        wake.call(agent)
       }
       return new Response(null, {status: 204})
     },

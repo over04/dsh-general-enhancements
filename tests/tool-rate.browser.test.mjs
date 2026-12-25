@@ -103,7 +103,7 @@ async function checkContinue(page, editor, mobile, requests) {
 
 async function checkQueuedSend(page, editor, stop, mobile, requests) {
   const card = page.locator('[data-composer-card]:visible').first()
-  const queued = card.getByRole('button', {name:/^(发送排队消息|Send queued messages)$/})
+  const queued = card.getByRole('button', {name:/^(发送排队消息|Send queued messages|继续发送队列|Resume queue)$/})
   const send = card.getByRole('button', {name:/^(发送消息|Send message)$/})
   const dock = page.locator('[data-queue-dock]:visible').first()
   const messages = mobile ? ['Pending steer'] : ['Queue first', 'Queue second']
@@ -139,11 +139,13 @@ async function checkQueuedSend(page, editor, stop, mobile, requests) {
   await editor.fill('')
   await queued.waitFor()
   assert.equal(requests.length, 1, 'stopping did not send automatically')
-  const accepted = page.waitForResponse(r => r.url().endsWith('/send-queue'))
+  const native = /^(继续发送队列|Resume queue)$/.test(await queued.getAttribute('aria-label'))
+  const queuePosts = []
+  page.on('response', r => { if (r.url().endsWith('/send-queue')) queuePosts.push(r.status()) })
   if (mobile) await queued.tap()
   else await queued.click()
-  assert.equal((await accepted).status(), 204)
   await page.getByText('Fixture complete for stop.', {exact:true}).nth(messages.length - 1).waitFor({state:'attached'})
+  assert.deepEqual(queuePosts, native ? [] : [204], 'native and plugin queue actions never dispatch together')
   await send.waitFor()
   assert.ok(await send.isDisabled())
   assert.equal(await dock.count(), 0)

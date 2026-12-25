@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import manifestInfo from '../../package.json' with { type: 'json' }
 
 export const updateNames = ['dge-fixture-good', 'dge-fixture-rollback']
 const versions = ['1.0.0', '1.1.0']
@@ -20,7 +21,7 @@ export async function makeLocalRegistry(dir, baseURL) {
       await mkdir(pkg,{recursive:true})
       const manifest = {name,version,type:'module',main:'./index.js',exports:{'.':'./index.js'},
         description:'Local DSH plugin update validation fixture',
-        engines:{dsh:'0.2.2-rc.5 || 0.3.0-rc.4'},dsh:{bundle:{patch:'./cordis.patch.yml'}}}
+        engines:{dsh:manifestInfo.engines.dsh},dsh:{bundle:{patch:'./cordis.patch.yml'}}}
       await writeFile(join(pkg,'package.json'),JSON.stringify(manifest))
       await writeFile(join(pkg,'cordis.patch.yml'),'- insert:\n    - id: '+name+'\n      name: '+name+'\n')
       await writeFile(join(pkg,'index.js'),name.endsWith('rollback') && version === '1.1.0'

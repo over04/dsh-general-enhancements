@@ -39,6 +39,7 @@ interface ContinueScope {
   sessions: {scope(id: string): unknown}
   conversation: {
     blocks: {storeFor(id: string): unknown}
+    resumeQueue?(): Promise<void>
     input: {for(ctx: unknown): {notify(level: 'error', message: string): void}}
   }
   slots: {
@@ -141,7 +142,10 @@ export function mountContinue(ctx: ContinueContext, react: () => ContinueReact) 
       const blocked = props.useComposerBlock(block => block !== undefined)
       const itemId = props.useProjection('inbox', inbox => inbox && pendingUserId(inbox['next-step'], inbox['next-turn']))
       const input = props.useInput(s => s.phase === 'plain' && !s.draft.trim() && !s.attachmentIds.length ? s : undefined)
-      if (!end || !sessionId || !allowed || blocked || !input || (!itemId && input.queue.length)) return null
+      if (!end || !sessionId || !allowed || blocked || !input) return null
+      // DSH owns next-turn queues when resumeQueue is available, including disabled states.
+      // A pending steer alone is not in input.queue and still needs our action.
+      if (input.queue.length && (!itemId || scope.conversation.resumeQueue)) return null
       return h(Button, {key: sessionId, draftRev: input.draftRev, actions: props.inputActions, t: props.t, sessionId, end, itemId})
     }
 

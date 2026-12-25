@@ -1,7 +1,7 @@
 # 通用增强开发
 
 - **停止后发送与继续**：[主按钮](../src/features/composer/continue.ts)只认末轮 `aborted → user`。草稿和附件优先走原生发送，空输入只核对草稿版本。Claude 主题会用 `::after` 覆盖原生 SVG；仅在「继续」时恢复播放图标，发送和排队保留主题外观。
-- **续跑与队列**：[宿主入口](../src/features/composer/send-queue.ts)使用仅所有者可访问的 POST。`resume` 检查停止事件序号、轮次和实时队列，再通过 `followup` 投递空内容的 `manual-resume` 信号；聊天区只隐藏带插件专属 ID 前缀的触发行。`send-queue` 校验首条用户消息 ID，直接唤醒原队列。DSH 0.2/0.3 的 `phase`、`wakeDriver()` 适配集中在此处；若在首步开始前再次停止，复用退回队列的信号。
+- **续跑与队列**：[宿主入口](../src/features/composer/send-queue.ts)使用仅所有者可访问的 POST。`resume` 检查停止事件序号、轮次和实时队列，再通过 `followup` 投递空内容的 `manual-resume` 信号；聊天区只隐藏带插件专属 ID 前缀的触发行。`send-queue` 校验首条用户消息 ID，直接唤醒原队列。DSH 提供 `resumeQueue()` 时，普通排队消息由原生按钮发送，插件不接管禁用状态。仅剩插话或旧版没有原生入口时，插件优先通过 `wake()` 唤醒，旧版使用 `wakeDriver()`；若在首步开始前再次停止，复用退回队列的信号。
 - **停止回归**：`tests/tool-rate.browser.test.mjs` 的 `queue`、`queue-desktop`、`stop` 和 `stop-desktop` 在真实 DSH Web 上验证模拟手机和桌面，覆盖按钮实际可见图形、模型请求、手输「继续」、重复点击和历史重放。`DSH_TEST_CLAUDE_STYLE` 可指定本机主题包目录，在临时配置中一起启用。
 - **流量**：[请求观察器](../src/features/model-metrics/model-wire.ts)通过 Undici 诊断通道记录 HTTP 实体字节，排除首部、WebSocket 和后台命名。重试替换同一步骤读数，工具调用后的新请求独立计数。
 - **Token**：[计数器](../src/features/model-metrics/token-counter.ts)按模型匹配本地词表，未识别时用 o200k 估算；最终文本覆盖流式累计。思考、正文、顶层工具调用分开统计，PTC 子调用不重复计数。词表来源与许可证见[分发目录](../lib/tokenizers/)。

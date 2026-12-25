@@ -47,7 +47,7 @@ async function openPlugins(page, url) {
     if (!await onboarding.isVisible()) throw error
     await navigate(6500)
   }
-  await page.getByRole('tab',{name:'Installed',exact:true}).waitFor()
+  await page.getByRole('tab',{name:/^(Installed|My plugins)$/}).waitFor()
   await page.locator('[data-plugin-toolbar] button[aria-haspopup="menu"]:enabled').waitFor({state:'attached',timeout:8000})
 }
 async function afterRequest(get, before) {
@@ -203,7 +203,7 @@ test('Installed update queue and original Discover Refresh on DSH Web', {timeout
         }
         await shot('discover')
         if (stock || discoverOnly) continue
-        await page.getByRole('tab',{name:'Installed',exact:true}).click()
+        await page.getByRole('tab',{name:/^(Installed|My plugins)$/}).click()
         await batch.click()
         const dialog = page.getByRole('dialog').filter({has:page.locator('[data-dsh-general-bulk-dialog]')})
         await dialog.waitFor()

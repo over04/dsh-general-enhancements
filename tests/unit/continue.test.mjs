@@ -69,6 +69,15 @@ function stoppedHost() {
   return {agent, calls, end, post}
 }
 
+test('pending steering prefers the public wake API and never wakes twice', async () => {
+  const {agent, calls, post} = stoppedHost()
+  agent.inbox.nextStep.push({id:'steer',source:{kind:'user'}})
+  agent.wake = function () { assert.equal(this, agent); calls.push('public'); this.status = 'running' }
+  assert.equal(await post({itemId:'steer'}, queuePath), 204)
+  assert.equal(await post({itemId:'steer'}, queuePath), 409)
+  assert.deepEqual(calls, ['public'])
+})
+
 test('concurrent resume clicks create one empty trigger; an unclaimed trigger is reused', async () => {
   const {agent, calls, post} = stoppedHost()
   agent.inbox.nextStep.push({id:'context', source:{kind:'plugin'}})
