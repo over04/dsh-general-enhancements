@@ -23,7 +23,7 @@ const styleText = `
      No viewport event writes or scroll position changes are needed. */
   @media (pointer: coarse) {
     [data-conversation-content][data-content-phase="active"]
-      [data-conversation-scroll]:not(:has([data-conversation-composer-overlay])) > [data-composer-seat] {
+      [data-conversation-scroll]:has([data-chat-flow]):not(:has([data-conversation-composer-overlay], [data-trajectory-scroll])) > [data-composer-seat] {
       inset-block-start: calc(100% - var(--dsh-composer-height, 100%));
     }
   }
@@ -113,6 +113,7 @@ export function mountComposer() {
   if (typeof HTMLElement.prototype.showPopover !== 'function') return
   const entries = new Map<HTMLElement, ReturnType<typeof attach>>()
   const style = document.createElement('style')
+  style.setAttribute('data-dsh-general-composer-style', '')
   style.textContent = styleText
   document.head.append(style)
   const viewport = window.visualViewport

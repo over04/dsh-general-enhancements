@@ -490,6 +490,18 @@ test('installed receive-total indicator and stopped composer actions in real DSH
         await assertSeatAtFloor()
         assert.equal(await editor.isVisible(), true)
         await checkContinue(page, editor, mobile, stopRequests)
+        const seat = page.locator('[data-conversation-content][data-content-phase="active"] [data-conversation-scroll] > [data-composer-seat]:visible')
+        const matchesFloorRule = () => seat.evaluate(node => {
+          const sheet = document.querySelector('style[data-dsh-general-composer-style]').sheet
+          const media = [...sheet.cssRules].find(rule => rule.conditionText === '(pointer: coarse)')
+          const floor = [...media.cssRules].find(rule => rule.style.getPropertyValue('inset-block-start'))
+          return matchMedia(media.conditionText).matches && node.matches(floor.selectorText)
+        })
+        await seat.waitFor()
+        assert.equal(await matchesFloorRule(), true, 'touch Chat keeps the sticky floor')
+        await page.getByRole('tab', { name: /^(Trajectory|轨迹)$/i }).tap()
+        await page.locator('[data-trajectory-scroll]:visible').waitFor()
+        assert.equal(await matchesFloorRule(), false, 'Trajectory keeps the native seat')
         await page.close()
         continue
       }

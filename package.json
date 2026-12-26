@@ -36,10 +36,10 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <=0.4.0-alpha.1"
+    "dsh": ">=0.2.2-rc.5 <=0.4.0-alpha.2"
   },
   "dshTest": {
-    "webVersions": ["0.2.2-rc.5", "0.4.0-alpha.1"]
+    "webVersions": ["0.2.2-rc.5", "0.4.0-alpha.2"]
   },
   "devDependencies": {
     "@types/node": "24.10.1",
