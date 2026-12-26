@@ -300,7 +300,14 @@
       "version": "0.1.0-dev.47",
       "source": "e8178885b2b39c8afd8cfc0b645e4c1ad9852ba3",
       "commit": "d0a550eeb50281bb867b78826d7da63aa7ec2605",
+      "channel": "dev",
       "publishedAt": 1798172513
+    },
+    {
+      "version": "0.1.0-dev.48",
+      "source": "9d0b85777193010b8d9038970f9a16205a0a4676",
+      "commit": "ca21c57a81f93305741403a36045b3f769db1a84",
+      "publishedAt": 1798281517
     }
   ]
 }
